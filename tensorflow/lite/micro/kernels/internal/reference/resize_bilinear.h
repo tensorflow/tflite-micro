@@ -23,6 +23,10 @@ limitations under the License.
 #include "tensorflow/lite/micro/kernels/internal/cppmath.h"
 #include "tensorflow/lite/micro/kernels/internal/types.h"
 
+#ifndef TFLITE_SINGLE_ROUNDING
+#define TFLITE_SINGLE_ROUNDING 1
+#endif  // TFLITE_SINGLE_ROUNDING
+
 namespace tflite {
 namespace micro {
 namespace reference_ops {

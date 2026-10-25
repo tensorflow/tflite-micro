@@ -50,6 +50,14 @@ def tflm_defines():
     """
     defines = []
 
+    # Single rounding is the default in TFLM headers, so only emit
+    # TFLITE_SINGLE_ROUNDING=0 when disabled to avoid leaking =1 into
+    # downstream targets that also depend on TFLite/LiteRT.
+    defines += select({
+        "//tensorflow/lite/micro:with_single_rounding_enabled": [],
+        "//conditions:default": ["TFLITE_SINGLE_ROUNDING=0"],
+    })
+
     defines += select({
         "//tensorflow/lite/micro/kernels:cmsis_nn_default": ["CMSIS_NN"],
         "//tensorflow/lite/micro/kernels:cmsis_nn_ethos_u_default": [
