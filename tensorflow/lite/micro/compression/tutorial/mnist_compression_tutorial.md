@@ -2,8 +2,9 @@
 # This markdown file is the source of truth for this tutorial. The paired
 # mnist_compression_tutorial.ipynb is generated from it, because Google Colab
 # can only open .ipynb files. After editing this file, regenerate the notebook
-# by running the bazel target :ipynb.update and commit both files. The bazel
-# test :ipynb_test fails if the two files are out of sync.
+# by running the bazel target :mnist_compression_tutorial_ipynb_update and
+# commit both files. The bazel test :mnist_compression_tutorial_ipynb_test
+# fails if the two files are out of sync.
 #
 # Notes for editors (this file is in the jupytext markdown format):
 # - Code cells are ```python fenced blocks; everything else is markdown.
