@@ -14,9 +14,9 @@
 # =============================================================================
 """hello_world model training for sinwave recognition
 
-Run:
-`bazel build tensorflow/lite/micro/examples/hello_world:train`
-`bazel-bin/tensorflow/lite/micro/examples/hello_world/train --save_tf_model --save_dir=/tmp/model_created/`
+From the repository root, run with TensorFlow and NumPy installed:
+
+  python3 tensorflow/lite/micro/examples/hello_world/train.py --save_tf_model --save_dir=/tmp/model_created
 """
 
 import argparse
