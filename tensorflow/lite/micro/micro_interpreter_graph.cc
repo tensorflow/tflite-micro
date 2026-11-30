@@ -374,7 +374,9 @@ void MicroInterpreterGraph::SetSubgraphAllocations(
 }
 
 size_t MicroInterpreterGraph::NumSubgraphInputs(int subgraph_idx) {
-  return model_->subgraphs()->Get(subgraph_idx)->inputs()->size();
+  return model_->subgraphs()->Get(subgraph_idx)->inputs() == nullptr
+             ? 0
+             : model_->subgraphs()->Get(subgraph_idx)->inputs()->size();
 }
 
 TfLiteEvalTensor* MicroInterpreterGraph::GetSubgraphInput(int subgraph_idx,
