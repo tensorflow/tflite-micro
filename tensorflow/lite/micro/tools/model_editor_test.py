@@ -1364,6 +1364,21 @@ class TestReadEdgeCases(unittest.TestCase):
     # Verify normal tensor shape is preserved
     self.assertEqual(model.subgraphs[0].tensors[1].shape, (1, 4))
 
+  def test_read_shape_is_python_ints(self):
+    """Verify a read tensor's shape has Python ints, not numpy integers."""
+    weights = model_editor.Tensor(
+      shape=(2, 3),
+      dtype=tflite.TensorType.INT8,
+      data=np.zeros((2, 3), dtype=np.int8),
+    )
+    model = model_editor.Model(
+      subgraphs=[model_editor.Subgraph(tensors=[weights])]
+    )
+
+    shape = model_editor.read(model.build()).subgraphs[0].tensors[0].shape
+
+    self.assertEqual(repr(shape), "(2, 3)")
+
   def test_read_operator_with_empty_inputs(self):
     """Verify read() handles operators with None inputs/outputs.
 
