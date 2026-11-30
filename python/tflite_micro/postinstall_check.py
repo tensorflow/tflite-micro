@@ -21,6 +21,7 @@
 from tflite_micro import runtime
 from tflite_micro import compression
 from tflite_micro import model_editor
+from tflite_micro import schema
 
 import numpy as np
 
@@ -84,7 +85,8 @@ def model_editor_test():
 
   names = [t.name for t in model.subgraphs[0].tensors]
   rebuilt_names = [t.name for t in rebuilt.subgraphs[0].tensors]
-  return len(names) > 0 and names == rebuilt_names
+  float_input = model.subgraphs[0].inputs[0].dtype == schema.TensorType.FLOAT32
+  return len(names) > 0 and names == rebuilt_names and float_input
 
 
 def passed():

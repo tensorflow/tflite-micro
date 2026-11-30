@@ -763,7 +763,7 @@ This requires some understanding of TFLite's model structure.
 ```python
 # Import TFLM compression module
 from tflite_micro import compression
-from tflite_micro.tensorflow.lite.micro.python import schema_py_generated as schema_fb
+from tflite_micro import schema
 
 def find_weight_tensor_for_layer(model_bytes, layer_name):
     """Find weight tensor for a specific layer by following the operation graph.
@@ -773,7 +773,7 @@ def find_weight_tensor_for_layer(model_bytes, layer_name):
     2. Following the operation's inputs to find the weight tensor
     """
     buf = bytearray(model_bytes)
-    model = schema_fb.Model.GetRootAsModel(buf, 0)
+    model = schema.Model.GetRootAsModel(buf, 0)
     subgraph = model.Subgraphs(0)
     
     # Find the operation for this layer
