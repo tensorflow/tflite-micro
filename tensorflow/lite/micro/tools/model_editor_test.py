@@ -276,7 +276,7 @@ class TestFileFormat(unittest.TestCase):
   def test_build_writes_file_identifier(self):
     """A built flatbuffer carries the TFL3 identifier at bytes 4-7."""
     fb = Model(subgraphs=[Subgraph()]).build()
-    self.assertEqual(bytes(fb[4:8]), b"TFL3")
+    self.assertEqual(fb[4:8], b"TFL3")
 
   def test_build_declares_schema_version(self):
     """A model built from scratch declares schema version 3."""
@@ -285,7 +285,7 @@ class TestFileFormat(unittest.TestCase):
 
   def test_build_keeps_declared_version(self):
     """build() preserves the version a model already declares."""
-    model = model_editor.read(bytes(Model(subgraphs=[Subgraph()]).build()))
+    model = model_editor.read(Model(subgraphs=[Subgraph()]).build())
     # The editor exposes no setter for a model's schema version.
     model._fb.version = 4
     fb = model.build()
@@ -307,7 +307,7 @@ class TestFileFormat(unittest.TestCase):
       subgraphs=[Subgraph(tensors=tensors)],
       metadata={"m": b"\x01\x02\x03"},
     )
-    for fb in (model.build(), model_editor.read(bytes(model.build())).build()):
+    for fb in (model.build(), model_editor.read(model.build()).build()):
       root = tflite.Model.GetRootAs(fb)
       starts = []
       for i in range(root.BuffersLength()):
@@ -324,7 +324,7 @@ class TestFileFormat(unittest.TestCase):
     y = Tensor(shape=(1,), dtype=tflite.TensorType.INT8, name="y")
     op = Operator(opcode=tflite.BuiltinOperator.ABS, inputs=[x], outputs=[y])
     model = model_editor.read(
-      bytes(Model(subgraphs=[Subgraph(operators=[op])]).build())
+      Model(subgraphs=[Subgraph(operators=[op])]).build()
     )
     # The editor exposes no setter for an operator's intermediates.
     model.subgraphs[0].operators[0]._fb.intermediates = []
@@ -370,7 +370,7 @@ class TestOperatorIndex(unittest.TestCase):
 
   def test_read_sets_index(self):
     """Operators carry their subgraph position after read()."""
-    model = model_editor.read(bytes(self.build_model().build()))
+    model = model_editor.read(self.build_model().build())
     self.assertEqual([op.index for op in model.subgraphs[0].operators], [0, 1])
 
 
@@ -936,7 +936,7 @@ class TestReadModifyWrite(unittest.TestCase):
     """Deleting a read metadata entry drops its value from the model."""
     model = model_editor.read(self.fb)
     del model.metadata["original"]
-    fb = bytes(model.build())
+    fb = model.build()
     self.assertNotIn(b"metadata", fb)
 
 
@@ -1165,7 +1165,7 @@ class TestTensorEqual(unittest.TestCase):
     the backing TensorT are excluded by design.
     """
     scratch = Model(subgraphs=[Subgraph(tensors=[self._original()])])
-    fb = bytes(scratch.build())
+    fb = scratch.build()
     t1 = model_editor.read(fb).subgraphs[0].tensor_by_name("original")
 
     t2 = t1.copy()
@@ -1204,7 +1204,7 @@ class TestDedupeBuffers(unittest.TestCase):
 
     # The compiled model carries one buffer for both tensors, plus the
     # conventional empty buffer 0
-    fb_model = tflite.ModelT.InitFromPackedBuf(bytes(model.build()), 0)
+    fb_model = tflite.ModelT.InitFromPackedBuf(model.build(), 0)
     self.assertEqual(len(fb_model.buffers), 2)
 
   def test_leaves_distinct_and_variable_buffers(self):
@@ -1264,7 +1264,7 @@ class TestPruneBuffers(unittest.TestCase):
       name="c2",
     )
     scratch = Model(subgraphs=[Subgraph(tensors=[c1, c2])], metadata=metadata)
-    return model_editor.read(bytes(scratch.build()))
+    return model_editor.read(scratch.build())
 
   def test_drops_unreferenced_buffers(self):
     """Orphaned buffers vanish; surviving data and indices stay right."""
@@ -1279,7 +1279,7 @@ class TestPruneBuffers(unittest.TestCase):
     model_editor.prune_buffers(model)
 
     self.assertEqual(len(model.buffers), 2)
-    roundtrip = model_editor.read(bytes(model.build()))
+    roundtrip = model_editor.read(model.build())
     rt_sg = roundtrip.subgraphs[0]
     np.testing.assert_array_equal(
       rt_sg.tensor_by_name("c1").array, [5, 6, 7, 8]
@@ -1310,7 +1310,7 @@ class TestPruneBuffers(unittest.TestCase):
     model_editor.prune_buffers(model)
     self.assertLess(len(model.buffers), before)
 
-    roundtrip = model_editor.read(bytes(model.build()))
+    roundtrip = model_editor.read(model.build())
     self.assertEqual(roundtrip.metadata["m"], b"payload")
 
   def test_noop_on_scratch_model(self):
@@ -1325,7 +1325,7 @@ class TestPruneBuffers(unittest.TestCase):
 
     model_editor.prune_buffers(model)
 
-    roundtrip = model_editor.read(bytes(model.build()))
+    roundtrip = model_editor.read(model.build())
     np.testing.assert_array_equal(
       roundtrip.subgraphs[0].tensor_by_name("c1").array, [1, 2, 3, 4]
     )
@@ -1744,7 +1744,7 @@ class TestOperatorOptions(unittest.TestCase):
     model = self._one_op_model(
       tflite.BuiltinOperator.CONV_2D, tflite.Conv2DOptionsT(strideW=1)
     )
-    loopback = model_editor.read(bytes(model.build()))
+    loopback = model_editor.read(model.build())
     op = loopback.subgraphs[0].operators[0]
     self.assertIsInstance(op.options, tflite.Conv2DOptionsT)
     self.assertEqual(op.options.strideW, 1)

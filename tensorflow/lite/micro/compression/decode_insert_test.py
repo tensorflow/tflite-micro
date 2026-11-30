@@ -497,7 +497,7 @@ class TestDecodeInsertion(unittest.TestCase):
     weights tensor.
     """
     scratch = _build_simple_fc_model()
-    model = model_editor.read(bytes(scratch.build()))
+    model = model_editor.read(scratch.build())
     weights_bytes = model.subgraphs[0].tensor_by_name("weights").buffer.data
 
     result = _make_dummy_compression_result(
@@ -505,7 +505,7 @@ class TestDecodeInsertion(unittest.TestCase):
     )
     decode_insert.insert_decode_operators(model, {(0, 0): result})
 
-    final = model_editor.read(bytes(model.build()))
+    final = model_editor.read(model.build())
     sg = final.subgraphs[0]
     decode_op = sg.operators[0]
     self.assertEqual(decode_op.custom_code, decode_insert.DECODE_CUSTOM_OP_NAME)

@@ -80,7 +80,7 @@ def _get_compressor(method: spec.CompressionMethod) -> compressor.Compressor:
   return compressor_instance
 
 
-def compress(model_in: ByteString, specs: Iterable[spec.Tensor]) -> bytearray:
+def compress(model_in: ByteString, specs: Iterable[spec.Tensor]) -> bytes:
   """Compresses a model .tflite flatbuffer.
 
   Compresses tensors according to the given specs and inserts DECODE operators
