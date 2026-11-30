@@ -31,6 +31,9 @@ from tflite_micro.tensorflow.lite.micro.tools import tensor_type
 # verify it before reading the model.
 _TFLITE_FILE_IDENTIFIER = b"TFL3"
 
+# The alignment schema.fbs declares for Buffer.data with force_align.
+_BUFFER_DATA_ALIGNMENT = 16
+
 
 class _BufferList(list):
   """Custom list that auto-sets buffer.index on append.
@@ -951,6 +954,37 @@ def _resolve_tensors(tensors: List[Tensor], indices) -> List[Tensor]:
   return resolved
 
 
+class _AlignedBufferT(tflite.BufferT):
+  """Internal: a BufferT that packs its data at the schema's alignment.
+
+  The Python code flatc generates ignores force_align, and starts the
+  data vector with an alignment of 1. This Pack() starts it with
+  _BUFFER_DATA_ALIGNMENT instead.
+  """
+
+  def __init__(self, data: bytes):
+    super().__init__()
+    self.data = bytes(data)
+
+  def Pack(self, builder):
+    # Leave out empty data, as the C++ object API does.
+    data = None
+    if self.data:
+      n = len(self.data)
+      builder.StartVector(1, n, _BUFFER_DATA_ALIGNMENT)
+      # Copy the data in one slice, as Builder.CreateByteVector() does,
+      # rather than one byte at a time as the generated Pack() does.
+      builder.head = builder.Head() - n
+      builder.Bytes[builder.Head() : builder.Head() + n] = self.data
+      data = builder.EndVector()
+    tflite.BufferStart(builder)
+    if data is not None:
+      tflite.BufferAddData(builder, data)
+    tflite.BufferAddOffset(builder, self.offset)
+    tflite.BufferAddSize(builder, self.size)
+    return tflite.BufferEnd(builder)
+
+
 class _ModelCompiler:
   """Internal: compiles Model to flatbuffer with automatic bookkeeping."""
 
@@ -976,15 +1010,11 @@ class _ModelCompiler:
     # If model.buffers exists (from read()), preserve those buffers
     if self.model.buffers:
       for buf in self.model.buffers:
-        fb_buf = tflite.BufferT()
-        fb_buf.data = list(buf.data) if buf.data else []
-        self._buffers.append(fb_buf)
+        self._buffers.append(_AlignedBufferT(buf.data))
         self._buffer_map[id(buf)] = buf.index
     else:
       # Creating model from scratch: initialize buffer 0 as empty (TFLite convention)
-      empty_buffer = tflite.BufferT()
-      empty_buffer.data = []
-      self._buffers = [empty_buffer]
+      self._buffers = [_AlignedBufferT(b"")]
       # Note: buffer 0 should not be in _buffer_map since tensors without data use it
 
     # Auto-collect and register operator codes
@@ -1108,9 +1138,7 @@ class _ModelCompiler:
       buf_id = id(tensor.buffer)
       if buf_id not in self._buffer_map:
         # First time seeing this buffer, add it
-        fb_buf = tflite.BufferT()
-        fb_buf.data = list(tensor.buffer.data)
-        self._buffers.append(fb_buf)
+        self._buffers.append(_AlignedBufferT(tensor.buffer.data))
         buf_index = len(self._buffers) - 1
         self._buffer_map[buf_id] = buf_index
         tensor.buffer.index = buf_index
@@ -1142,9 +1170,7 @@ class _ModelCompiler:
     metadata_entries = []
     for name, value in self.model.metadata.items():
       # Create buffer for metadata value
-      buf = tflite.BufferT()
-      buf.data = list(value) if isinstance(value, bytes) else list(value)
-      self._buffers.append(buf)
+      self._buffers.append(_AlignedBufferT(value))
       buf_index = len(self._buffers) - 1
 
       # Create metadata entry
