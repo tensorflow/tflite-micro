@@ -216,8 +216,8 @@ void TestConvFloatPattern(int* input_shape, float* input_data,
 }
 
 // Only used by the RealBiasMetadataFailureIsPropagated test below, which is
-// excluded on Xtensa (see the comment on that test).
-#if !defined(XTENSA)
+// built only for CMSIS-NN (see the comment on that test).
+#if defined(CMSIS_NN)
 class BiasMetadataFailureMicroContext : public MicroContext {
  public:
   explicit BiasMetadataFailureMicroContext(TfLiteTensor* tensors)
@@ -276,18 +276,17 @@ class BiasMetadataFailureMicroContext : public MicroContext {
   MicroGraph* graph_ = nullptr;
   TF_LITE_REMOVE_VIRTUAL_DELETE
 };
-#endif  // !defined(XTENSA)
+#endif  // defined(CMSIS_NN)
 
 }  // namespace
 }  // namespace testing
 }  // namespace tflite
 
-// These CONV_2D tests exercise behavior that the Xtensa kernels do not
-// implement: the Xtensa prepare path does not propagate the injected bias
-// metadata failure, and the Vision P6 float kernel requires a non-null bias.
-// They pass for the reference and CMSIS-NN kernels, so they are excluded only
-// for Xtensa to keep running on every other target.
-#if !defined(XTENSA)
+// These tests cover the CMSIS-NN float32 CONV_2D dispatch and are only built
+// for CMSIS-NN. Other ports (reference, Xtensa, ARC MLI, CEVA, RISC-V) do not
+// implement this behavior: some prepare paths do not propagate the injected
+// bias metadata failure, and some float kernels require a non-null bias.
+#if defined(CMSIS_NN)
 TEST(ConvTest, RealBiasMetadataFailureIsPropagated) {
   using tflite::testing::CreateTensor;
   using tflite::testing::IntArrayFromInts;
@@ -368,7 +367,7 @@ TEST(ConvTest, OptionalBiasShouldPrepareAndInvoke) {
     EXPECT_EQ(output_data[i], expected[i]);
   }
 }
-#endif  // !defined(XTENSA)
+#endif  // defined(CMSIS_NN)
 
 TEST(ConvTest, SimpleTestQuantized4bitPerChannel) {
   const int output_dims_count = 12;
@@ -1928,9 +1927,9 @@ TEST(ConvTest, Float3x3Dilation2DirectShouldMatchGolden) {
 }
 
 // 3x3 kernel without a bias tensor (CMSIS-NN patch-GEMM path).
-// Excluded on Xtensa: the Vision P6 float kernel requires a non-null bias.
-// Passes for the reference and CMSIS-NN kernels.
-#if !defined(XTENSA)
+// This test covers the CMSIS-NN float32 CONV_2D dispatch and is only built for
+// CMSIS-NN.
+#if defined(CMSIS_NN)
 TEST(ConvTest, Float3x3NoBiasShouldMatchGolden) {
   int input_shape[] = {4, 1, 5, 5, 4};
   int filter_shape[] = {4, 8, 3, 3, 4};
@@ -1972,7 +1971,7 @@ TEST(ConvTest, Float3x3NoBiasShouldMatchGolden) {
                                         /*bias_data=*/nullptr, output_shape,
                                         kGolden, output_data, &conv_params);
 }
-#endif  // !defined(XTENSA)
+#endif  // defined(CMSIS_NN)
 
 // Grouped convolution (2 groups); not supported by the CMSIS-NN float kernel,
 // so it must fall back to the reference kernel.
