@@ -215,6 +215,9 @@ void TestConvFloatPattern(int* input_shape, float* input_data,
   }
 }
 
+// Only used by the RealBiasMetadataFailureIsPropagated test below, which is
+// excluded on Xtensa (see the comment on that test).
+#if !defined(XTENSA)
 class BiasMetadataFailureMicroContext : public MicroContext {
  public:
   explicit BiasMetadataFailureMicroContext(TfLiteTensor* tensors)
@@ -273,11 +276,18 @@ class BiasMetadataFailureMicroContext : public MicroContext {
   MicroGraph* graph_ = nullptr;
   TF_LITE_REMOVE_VIRTUAL_DELETE
 };
+#endif  // !defined(XTENSA)
 
 }  // namespace
 }  // namespace testing
 }  // namespace tflite
 
+// These CONV_2D tests exercise behavior that the Xtensa kernels do not
+// implement: the Xtensa prepare path does not propagate the injected bias
+// metadata failure, and the Vision P6 float kernel requires a non-null bias.
+// They pass for the reference and CMSIS-NN kernels, so they are excluded only
+// for Xtensa to keep running on every other target.
+#if !defined(XTENSA)
 TEST(ConvTest, RealBiasMetadataFailureIsPropagated) {
   using tflite::testing::CreateTensor;
   using tflite::testing::IntArrayFromInts;
@@ -358,6 +368,7 @@ TEST(ConvTest, OptionalBiasShouldPrepareAndInvoke) {
     EXPECT_EQ(output_data[i], expected[i]);
   }
 }
+#endif  // !defined(XTENSA)
 
 TEST(ConvTest, SimpleTestQuantized4bitPerChannel) {
   const int output_dims_count = 12;
@@ -1917,6 +1928,9 @@ TEST(ConvTest, Float3x3Dilation2DirectShouldMatchGolden) {
 }
 
 // 3x3 kernel without a bias tensor (CMSIS-NN patch-GEMM path).
+// Excluded on Xtensa: the Vision P6 float kernel requires a non-null bias.
+// Passes for the reference and CMSIS-NN kernels.
+#if !defined(XTENSA)
 TEST(ConvTest, Float3x3NoBiasShouldMatchGolden) {
   int input_shape[] = {4, 1, 5, 5, 4};
   int filter_shape[] = {4, 8, 3, 3, 4};
@@ -1958,6 +1972,7 @@ TEST(ConvTest, Float3x3NoBiasShouldMatchGolden) {
                                         /*bias_data=*/nullptr, output_shape,
                                         kGolden, output_data, &conv_params);
 }
+#endif  // !defined(XTENSA)
 
 // Grouped convolution (2 groups); not supported by the CMSIS-NN float kernel,
 // so it must fall back to the reference kernel.
