@@ -86,11 +86,14 @@ MicroInterpreterGraph::MicroInterpreterGraph(
       allocator_(allocator),
       current_subgraph_index_(0),
       current_operator_index_(0),
-      resource_variables_(resource_variables),
-      profiler_(profiler) {
+      resource_variables_(resource_variables) {
   if (model != nullptr) {
     subgraphs_ = model->subgraphs();
   }
+
+#if !defined(TF_LITE_STRIP_ERROR_STRINGS)
+  profiler_ = profiler;
+#endif
 }
 
 MicroInterpreterGraph::~MicroInterpreterGraph() {}

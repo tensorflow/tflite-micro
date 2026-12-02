@@ -31,10 +31,9 @@ TfLiteStatus DecodeStatePrune::Setup(const TfLiteTensor& input,
                                      const TfLiteTensor& ancillary,
                                      const TfLiteTensor& output) {
   const uint8_t* const ancillary_data = GetTensorData<uint8_t>(&ancillary);
-  if (ancillary_data[kDcmVersionOffset] != 1) {
-    MicroPrintf("unsupported version %u", ancillary_data[kDcmVersionOffset]);
-    return kTfLiteError;
-  }
+
+  TF_LITE_ENSURE_EQ(const_cast<TfLiteContext*>(context_),
+                    ancillary_data[kDcmVersionOffset], 1);
 
   // resolve num_channels_, use_alternate_axis_, and zero points
   if (output.quantization.type == kTfLiteAffineQuantization &&
@@ -42,17 +41,19 @@ TfLiteStatus DecodeStatePrune::Setup(const TfLiteTensor& input,
     const TfLiteAffineQuantization* quantization =
         reinterpret_cast<TfLiteAffineQuantization*>(output.quantization.params);
     num_channels_ = quantization->scale->size;
-    if ((quantization->quantized_dimension == output.dims->size - 1) &&
-        num_channels_ > 1) {
+    const int quant_dim = quantization->quantized_dimension;
+    if (quant_dim == (NumDimensions(&output) - 1)) {
       use_alternate_axis_ = true;
-    } else if (quantization->quantized_dimension != 0) {
-      MicroPrintf("unsupported quantization axis %u",
-                  quantization->quantized_dimension);
-      return kTfLiteError;
+    } else {
+      TF_LITE_ENSURE_MSG(const_cast<TfLiteContext*>(context_), quant_dim == 0,
+                         "unsupported quantization dimension %d", quant_dim);
     }
 
-    TFLITE_DCHECK(num_channels_ ==
-                  static_cast<size_t>(quantization->zero_point->size));
+    TF_LITE_ENSURE_EQ(const_cast<TfLiteContext*>(context_), num_channels_,
+                      static_cast<size_t>(quantization->zero_point->size));
+    const size_t quant_dim_channels = SizeOfDimension(&output, quant_dim);
+    TF_LITE_ENSURE_EQ(const_cast<TfLiteContext*>(context_), num_channels_,
+                      quant_dim_channels);
     bool has_non_zero_zp =
         std::any_of(quantization->zero_point->data,
                     quantization->zero_point->data + num_channels_,
@@ -71,10 +72,8 @@ TfLiteStatus DecodeStatePrune::Setup(const TfLiteTensor& input,
       const size_t bufsize = num_channels_ * sizeof(*zero_points_);
       zero_points_ = static_cast<decltype(zero_points_)>(
           micro_context->AllocatePersistentBuffer(bufsize));
-      if (zero_points_ == nullptr) {
-        MicroPrintf("unable to allocate zero_points_");
-        return kTfLiteError;
-      }
+      TF_LITE_ENSURE(const_cast<TfLiteContext*>(context_),
+                     zero_points_ != nullptr);
       std::copy_n(quantization->zero_point->data, num_channels_, zero_points_);
     } else {
       single_zero_point_ = quantization->zero_point->data[0];

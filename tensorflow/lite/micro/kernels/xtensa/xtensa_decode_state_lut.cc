@@ -224,10 +224,6 @@ void XtensaDecodeStateLut::DecompressToBufferWidth2_Xtensa(int8_t* buffer) {
 
   int elements_per_channel_t_by_5 = elements_per_channel_ >> 5;
   int elements_per_channel_t_rem = elements_per_channel_ & 0x1F;
-  int elements_per_channel_t_rem_minus_16 = 0;
-  if (elements_per_channel_t_rem > 16) {
-    elements_per_channel_t_rem_minus_16 = elements_per_channel_t_rem - 16;
-  }
 
   ae_int8x8 d_index, d_dummy;
   ae_int8x8 d0, d1, d2, d3, d4, d5;
@@ -311,13 +307,17 @@ void XtensaDecodeStateLut::DecompressToBufferWidth2_Xtensa(int8_t* buffer) {
 
       AE_DSEL8X8(d_out1, d_out2, q0, q1, d_shuffle_t2);
 
-      AE_SAV8X8X2_XP(d_out1, d_out2, align_store, (ae_int8x16*)p_out_tmp,
-                     elements_per_channel_t_rem);
+      if (elements_per_channel_t_rem > 16) {
+        AE_SAV8X8X2_XP(d_out1, d_out2, align_store, (ae_int8x16*)p_out_tmp, 16);
 
-      AE_DSEL8X8(d_out1, d_out2, q2, q3, d_shuffle_t2);
+        AE_DSEL8X8(d_out1, d_out2, q2, q3, d_shuffle_t2);
 
-      AE_SAV8X8X2_XP(d_out1, d_out2, align_store, (ae_int8x16*)p_out_tmp,
-                     elements_per_channel_t_rem_minus_16);
+        AE_SAV8X8X2_XP(d_out1, d_out2, align_store, (ae_int8x16*)p_out_tmp,
+                       elements_per_channel_t_rem & 0xF);
+      } else {
+        AE_SAV8X8X2_XP(d_out1, d_out2, align_store, (ae_int8x16*)p_out_tmp,
+                       elements_per_channel_t_rem);
+      }
     }
 
     value_table = value_table + stride;
