@@ -749,6 +749,7 @@ tflm_cc_test(
     deps = [
         ":decode_test_helpers",
         ":kernel_runner",
+        ":micro_ops",
         "//tensorflow/lite/micro:debug_log",
         "//tensorflow/lite/micro:micro_arena_constants",
         "//tensorflow/lite/micro:micro_common",
