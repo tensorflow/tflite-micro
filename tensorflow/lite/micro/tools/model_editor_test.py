@@ -291,6 +291,33 @@ class TestFileFormat(unittest.TestCase):
     fb = model.build()
     self.assertEqual(tflite.ModelT.InitFromPackedBuf(fb, 0).version, 4)
 
+  def test_build_aligns_buffer_data(self):
+    """Buffer data starts at a multiple of 16 bytes, as the schema asks."""
+    # Odd sizes and names misalign whatever the builder writes after them.
+    tensors = [
+      Tensor(
+        shape=(n,),
+        dtype=tflite.TensorType.INT8,
+        data=np.arange(n, dtype=np.int8),
+        name="t" * n,
+      )
+      for n in (1, 3, 5, 7, 17)
+    ]
+    model = Model(
+      subgraphs=[Subgraph(tensors=tensors)],
+      metadata={"m": b"\x01\x02\x03"},
+    )
+    for fb in (model.build(), model_editor.read(bytes(model.build())).build()):
+      root = tflite.Model.GetRootAs(fb)
+      starts = []
+      for i in range(root.BuffersLength()):
+        buf = root.Buffers(i)
+        if buf.DataLength():
+          # Field offset 4 is the vtable slot of Buffer.data.
+          starts.append(buf._tab.Vector(buf._tab.Offset(4)))
+      self.assertGreaterEqual(len(starts), 6)
+      self.assertEqual([s % 16 for s in starts], [0] * len(starts))
+
 
 class TestOperatorIndex(unittest.TestCase):
   """Test that read() and build() set Operator.index."""
