@@ -41,7 +41,7 @@ constexpr int kTransposeConvQuantizedDimension = 0;
 // implementation (reference or optimized) must define this function.
 TFLMRegistration Register_TRANSPOSE_CONV();
 
-#if defined(CMSIS_NN)
+#if defined(CMSIS_NN) || defined(XTENSA)
 // Returns a TFLMRegistration struct for kernel variant that only supports
 // int8.
 TFLMRegistration Register_TRANSPOSE_CONV_INT8();
@@ -58,6 +58,24 @@ inline TFLMRegistration Register_TRANSPOSE_CONV_INT8() {
 
 #endif
 
+#if defined(XTENSA)
+// Returns a TFLMRegistration struct for kernel variant that only supports
+// float32.
+TFLMRegistration Register_TRANSPOSE_CONV_FLOAT32();
+
+// Returns a TFLMRegistration struct for kernel variant that only supports
+// int16 input/output with int8 filter.
+TFLMRegistration Register_TRANSPOSE_CONV_INT16();
+#else
+inline TFLMRegistration Register_TRANSPOSE_CONV_FLOAT32() {
+  return Register_TRANSPOSE_CONV();
+}
+
+inline TFLMRegistration Register_TRANSPOSE_CONV_INT16() {
+  return Register_TRANSPOSE_CONV();
+}
+#endif  // defined(XTENSA)
+
 }  // namespace micro
 
 using micro::kTransposeConvBiasTensor;
@@ -66,6 +84,8 @@ using micro::kTransposeConvInputTensor;
 using micro::kTransposeConvOutputTensor;
 using micro::kTransposeConvQuantizedDimension;
 using micro::Register_TRANSPOSE_CONV;
+using micro::Register_TRANSPOSE_CONV_FLOAT32;
+using micro::Register_TRANSPOSE_CONV_INT16;
 using micro::Register_TRANSPOSE_CONV_INT8;
 }  // namespace tflite
 
