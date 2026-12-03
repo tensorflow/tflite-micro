@@ -165,7 +165,7 @@ class LutCompressionTest(unittest.TestCase):
 
   def test_lut_compressed_model_matches_uncompressed(self):
     """LUT-compressed model produces same outputs as uncompressed."""
-    flatbuffer = _build_compressible_model()
+    flatbuffer = _build_compressible_model(unquantized=True)
 
     # Create compression spec for weights tensor (index 0 in tensors list)
     specs = [
@@ -243,7 +243,7 @@ class LutCompressionTest(unittest.TestCase):
 
   def test_lut_4bit_compression(self):
     """4-bit LUT compression produces correct inference results."""
-    flatbuffer = _build_compressible_model(index_bitwidth=4)
+    flatbuffer = _build_compressible_model(index_bitwidth=4, unquantized=True)
 
     specs = [
       spec.Tensor(
@@ -330,11 +330,6 @@ class LutCompressionTest(unittest.TestCase):
 
     verify.assert_outputs_match(flatbuffer, compressed_fb)
 
-  # The kernel still derives the channel layout from the output
-  # tensor's quantization and ignores the header's axis field, so it
-  # decodes an unquantized tensor per-tensor. Remove the decorator when
-  # the kernel reads the axis field.
-  @unittest.expectedFailure
   def test_lut_per_channel_unquantized(self):
     """A per-channel choice on an unquantized tensor compresses and runs.
 
@@ -386,7 +381,7 @@ def _build_shared_weights_model():
     dtype=np.int8,
   )
   weights1 = model_editor.Tensor(
-    shape=(4, 4),
+    shape=(1, 4, 4),
     dtype=tflite.TensorType.INT8,
     data=weights1_data,
     name="weights1",
@@ -403,7 +398,7 @@ def _build_shared_weights_model():
     dtype=np.int8,
   )
   weights2 = model_editor.Tensor(
-    shape=(4, 4),
+    shape=(1, 4, 4),
     dtype=tflite.TensorType.INT8,
     data=weights2_data,
     name="weights2",
