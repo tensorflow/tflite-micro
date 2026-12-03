@@ -322,6 +322,8 @@ tflm_whl_test(
         "nomsan",
         "notap",  # See http://b/294278650#comment4 for more details.
         "noubsan",
+        # pip installs the wheel's dependencies from PyPI.
+        "requires-network",
     ],
     target_compatible_with = INCOMPATIBLE_WITH_WINDOWS,
 )
