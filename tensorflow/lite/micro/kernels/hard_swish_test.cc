@@ -13,6 +13,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
+#include <algorithm>
+#include <cstdint>
 #include <random>
 
 #include "tensorflow/lite/micro/builtin_op_data.h"
@@ -46,7 +48,7 @@ void GenerateUniformRandomVector(int size, float min, float max,
   }
 }
 
-void EvalTestReferenceHardSwish(int size, float* input, float* result) {
+void EvalTestReferenceHardSwish(int size, const float* input, float* result) {
   for (int i = 0; i < size; i++) {
     const float in = input[i];
     result[i] = in * std::clamp(in + 3.0f, 0.0f, 6.0f) * (1.0f / 6.0f);
@@ -54,14 +56,11 @@ void EvalTestReferenceHardSwish(int size, float* input, float* result) {
 }
 
 template <typename T>
-void TestHardSwishQuantized(int size, const T* output_data,
-                            T* input_data_quantized, float* dequantized_output,
-                            float input_min, float input_max, float output_min,
-                            float output_max, std::minstd_rand* random_engine,
-                            float* float_input_values,
-                            float* float_ref_output_values) {
-  int input_dims_data[] = {2, 1, size};
-  int output_dims_data[] = {2, 1, size};
+void TestHardSwishQuantizedDeterministic(
+    int* input_dims_data, int* output_dims_data, T* output_data,
+    T* input_data_quantized, float* dequantized_output, float input_min,
+    float input_max, float output_min, float output_max,
+    const float* float_input_values, float* float_ref_output_values) {
   const float input_scale = ScaleFromMinMax<T>(input_min, input_max);
   const int input_zero_point = ZeroPointFromMinMax<T>(input_min, input_max);
   const float output_scale = ScaleFromMinMax<T>(output_min, output_max);
@@ -76,12 +75,10 @@ void TestHardSwishQuantized(int size, const T* output_data,
 
   TfLiteIntArray* input_dims = IntArrayFromInts(input_dims_data);
   TfLiteIntArray* output_dims = IntArrayFromInts(output_dims_data);
-  const int output_elements_count = ElementCount(*output_dims);
+  const int size = ElementCount(*input_dims);
 
-  EXPECT_EQ(output_elements_count, size);
+  EXPECT_EQ(ElementCount(*output_dims), size);
 
-  GenerateUniformRandomVector(size, input_min, input_max, random_engine,
-                              float_input_values);
   EvalTestReferenceHardSwish(size, float_input_values, float_ref_output_values);
   for (int i = 0; i < size; i++) {
     float val = float_ref_output_values[i];
@@ -110,91 +107,30 @@ void TestHardSwishQuantized(int size, const T* output_data,
   EXPECT_EQ(kTfLiteOk, runner.InitAndPrepare());
   EXPECT_EQ(kTfLiteOk, runner.Invoke());
 
-  Dequantize<T>(output_data, output_elements_count, output_scale,
-                output_zero_point, dequantized_output);
+  Dequantize<T>(output_data, size, output_scale, output_zero_point,
+                dequantized_output);
 
-  for (int i = 0; i < output_elements_count; ++i) {
+  for (int i = 0; i < size; ++i) {
     EXPECT_NEAR(float_ref_output_values[i], dequantized_output[i], kTolerance);
   }
 }
 
 template <typename T>
-void TestHardSwishQuantizedBias(const int size, const T* output_data,
-                                T* input_data_quantized,
-                                float* dequantized_output, float input_min,
-                                float input_max, float output_min,
-                                float output_max, float tolerated_bias,
-                                float* float_input_values,
-                                float* float_ref_output_values) {
-  const float input_scale = ScaleFromMinMax<T>(input_min, input_max);
-  const float output_scale = ScaleFromMinMax<T>(output_min, output_max);
-
-  const int input_zero_point = ZeroPointFromMinMax<T>(input_min, input_max);
-  const int output_zero_point = ZeroPointFromMinMax<T>(output_min, output_max);
-
-  const float max_scale = std::max(output_scale, input_scale);
-
-  // In this bias-focused test case, no need for randomly generated input
-  // values.
-  EXPECT_LE(input_min, -3.0f);
-  EXPECT_GE(input_max, 3.0f);
-  const int quantized_input_negative_three = TfLiteRound(
-      std::numeric_limits<T>::min() + (-3.0f - input_min) / input_scale);
-  const int quantized_input_positive_three = TfLiteRound(
-      std::numeric_limits<T>::min() + (3.0f - input_min) / input_scale);
-
-  for (int i = quantized_input_negative_three;
-       i < size && i <= quantized_input_positive_three; i++) {
-    float_input_values[i] =
-        input_min + (i - std::numeric_limits<T>::min()) * input_scale;
-  }
-
-  EvalTestReferenceHardSwish(size, float_input_values, float_ref_output_values);
-  for (int i = 0; i < size; i++) {
-    float val = float_ref_output_values[i];
-    float_ref_output_values[i] = std::clamp(val, output_min, output_max);
-  }
-
+void TestHardSwishQuantized(int size, T* output_data, T* input_data_quantized,
+                            float* dequantized_output, float input_min,
+                            float input_max, float output_min, float output_max,
+                            std::minstd_rand* random_engine,
+                            float* float_input_values,
+                            float* float_ref_output_values) {
   int input_dims_data[] = {2, 1, size};
   int output_dims_data[] = {2, 1, size};
 
-  TfLiteIntArray* input_dims = IntArrayFromInts(input_dims_data);
-  TfLiteIntArray* output_dims = IntArrayFromInts(output_dims_data);
-  const int output_elements_count = ElementCount(*output_dims);
-
-  EXPECT_EQ(output_elements_count, size);
-
-  constexpr int inputs_size = 1;
-  constexpr int outputs_size = 1;
-  constexpr int tensors_size = inputs_size + outputs_size;
-  TfLiteTensor tensors[tensors_size] = {
-      CreateQuantizedTensor(float_input_values, input_data_quantized,
-                            input_dims, input_scale, input_zero_point),
-      CreateQuantizedTensor(output_data, output_dims, output_scale,
-                            output_zero_point),
-  };
-
-  int inputs_array_data[] = {1, 0};
-  TfLiteIntArray* inputs_array = IntArrayFromInts(inputs_array_data);
-  int outputs_array_data[] = {1, 1};
-  TfLiteIntArray* outputs_array = IntArrayFromInts(outputs_array_data);
-
-  const TFLMRegistration registration = tflite::Register_HARD_SWISH();
-  micro::KernelRunner runner(registration, tensors, tensors_size, inputs_array,
-                             outputs_array, /*builtin_data=*/nullptr);
-
-  EXPECT_EQ(kTfLiteOk, runner.InitAndPrepare());
-  EXPECT_EQ(kTfLiteOk, runner.Invoke());
-
-  Dequantize<T>(output_data, output_elements_count, output_scale,
-                output_zero_point, dequantized_output);
-
-  float sum_diff = 0;
-  for (int i = 0; i < size; i++) {
-    sum_diff += dequantized_output[i] - float_ref_output_values[i];
-  }
-  const float bias = sum_diff / (size * max_scale);
-  EXPECT_LE(std::abs(bias), tolerated_bias);
+  GenerateUniformRandomVector(size, input_min, input_max, random_engine,
+                              float_input_values);
+  TestHardSwishQuantizedDeterministic<T>(
+      input_dims_data, output_dims_data, output_data, input_data_quantized,
+      dequantized_output, input_min, input_max, output_min, output_max,
+      float_input_values, float_ref_output_values);
 }
 
 void TestHardSwishFloat(const int size, float* output_data,
@@ -282,6 +218,31 @@ TEST(HardSwishTest, SimpleHardSwishTestInt8) {
         input_max, output_min, output_max, &random_engine, input_values,
         output_values);
   }
+}
+
+TEST(HardSwishTest, HardSwishTestInt8AsymmetricDeterministic) {
+  constexpr int kSize = 21;
+  constexpr float kInputMin = -6.0f;
+  constexpr float kInputMax = 6.0f;
+  constexpr float kOutputMin = -0.5f;
+  constexpr float kOutputMax = 6.0f;
+
+  int input_dims_data[] = {2, 3, 7};
+  int output_dims_data[] = {2, 3, 7};
+  const float input_values[kSize] = {
+      -6.0f, -4.5f, -3.5f, -3.0f, -2.5f, -2.0f, -1.5f,
+      -1.0f, -0.5f, -0.1f, 0.0f,  0.1f,  0.5f,  1.0f,
+      1.5f,  2.0f,  2.5f,  3.0f,  3.5f,  4.5f,  6.0f,
+  };
+  float expected_values[kSize] = {0.0f};
+  int8_t input_quantized[kSize] = {0};
+  int8_t output_quantized[kSize] = {0};
+  float dequantized_output[kSize] = {0.0f};
+
+  tflite::testing::TestHardSwishQuantizedDeterministic<int8_t>(
+      input_dims_data, output_dims_data, output_quantized, input_quantized,
+      dequantized_output, kInputMin, kInputMax, kOutputMin, kOutputMax,
+      input_values, expected_values);
 }
 
 TF_LITE_MICRO_TESTS_MAIN
