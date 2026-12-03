@@ -32,7 +32,8 @@ limitations under the License.
 namespace tflite {
 namespace micro {
 
-void* HardSwishInit(TfLiteContext* context, const char* buffer, size_t length) {
+void* HardSwishInitReference(TfLiteContext* context, const char* buffer,
+                             size_t length) {
   void* data =
       context->AllocatePersistentBuffer(context, sizeof(HardSwishParams));
   if (data == nullptr) {
@@ -41,7 +42,8 @@ void* HardSwishInit(TfLiteContext* context, const char* buffer, size_t length) {
   return new (data) HardSwishParams();
 }
 
-TfLiteStatus HardSwishPrepare(TfLiteContext* context, TfLiteNode* node) {
+TfLiteStatus HardSwishPrepareReference(TfLiteContext* context,
+                                       TfLiteNode* node) {
   MicroContext* micro_context = GetMicroContext(context);
 
   TF_LITE_ENSURE(context, node->user_data != nullptr);

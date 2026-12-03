@@ -72,8 +72,8 @@ TfLiteStatus HardSwishEval(TfLiteContext* context, TfLiteNode* node) {
 }  // namespace
 
 TFLMRegistration Register_HARD_SWISH() {
-  return tflite::micro::RegisterOp(HardSwishInit, HardSwishPrepare,
-                                   HardSwishEval);
+  return tflite::micro::RegisterOp(HardSwishInitReference,
+                                   HardSwishPrepareReference, HardSwishEval);
 }
 
 }  // namespace micro

@@ -28,9 +28,11 @@ namespace micro {
 inline constexpr int kHardSwishInputTensor = 0;
 inline constexpr int kHardSwishOutputTensor = 0;
 
-void* HardSwishInit(TfLiteContext* context, const char* buffer, size_t length);
+void* HardSwishInitReference(TfLiteContext* context, const char* buffer,
+                             size_t length);
 
-TfLiteStatus HardSwishPrepare(TfLiteContext* context, TfLiteNode* node);
+TfLiteStatus HardSwishPrepareReference(TfLiteContext* context,
+                                       TfLiteNode* node);
 
 template <typename T>
 void HardSwishEvalReference(const HardSwishParams& params,
