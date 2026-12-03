@@ -56,12 +56,12 @@ void HexagonSvdfOptimizationEvaluation(TfLiteContext* context, TfLiteNode* node,
   const TfLiteEvalTensor* weights_time =
       GetEvalInput(context, node, kSvdfWeightsTimeTensor);
 
-  const int n_input = input->dims->data[1];
   const int n_filter = weights_feature->dims->data[0];
   const int n_memory = weights_time->dims->data[1];
 
-  if (input->type == kTfLiteInt8 && (n_filter % 4 == 0) && (n_input % 8 == 0) &&
-      (n_memory % 4 == 0)) {
+  if (input->dims->size == 2 && input->type == kTfLiteInt8 &&
+      weights_time->type == kTfLiteInt16 && (n_filter % 4 == 0) &&
+      (input->dims->data[1] % 8 == 0) && (n_memory % 4 == 0)) {
     data->optimizable = 1;
   } else {
     data->optimizable = 0;
@@ -247,6 +247,10 @@ TfLiteStatus HexagonSvdfEvalInt8(TfLiteContext* context, TfLiteNode* node) {
   if (data.optimizable != 0) {
     HexagonSvdfOptimizedEvalInt8(context, input, weights_feature, weights_time,
                                  bias, params, activation_state, output, data);
+  } else if (weights_time->type == kTfLiteInt8) {
+    EvalInt8SvdfReference(context, node, input, weights_feature, weights_time,
+                          bias, params, activation_state, output,
+                          data.reference_op_data);
   } else {
     EvalInt16SvdfReference(context, node, input, weights_feature, weights_time,
                            bias, params, activation_state, output,
