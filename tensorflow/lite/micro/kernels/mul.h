@@ -16,6 +16,7 @@ limitations under the License.
 #ifndef TENSORFLOW_LITE_MICRO_KERNELS_MUL_H_
 #define TENSORFLOW_LITE_MICRO_KERNELS_MUL_H_
 
+#include <cstddef>
 #include <cstdint>
 
 #include "tensorflow/lite/micro/builtin_op_data.h"
@@ -60,19 +61,37 @@ void EvalMulFloatReference(TfLiteContext* context, TfLiteNode* node,
                            const TfLiteEvalTensor* input2,
                            TfLiteEvalTensor* output);
 
+template <typename T>
+void MulEvalReference(const OpDataMul& data, const TfLiteEvalTensor* input1,
+                      const TfLiteEvalTensor* input2, TfLiteEvalTensor* output);
+
 // Generic must define registration function.
 TFLMRegistration Register_MUL();
 
-#if defined(CMSIS_NN)
+#if defined(CMSIS_NN) || defined(XTENSA)
 TFLMRegistration Register_MUL_INT8();
+TFLMRegistration Register_MUL_INT16();
 #else
 // Fallback registration
 inline TFLMRegistration Register_MUL_INT8() { return Register_MUL(); }
+inline TFLMRegistration Register_MUL_INT16() { return Register_MUL(); }
+#endif
+
+#if defined(XTENSA)
+TFLMRegistration Register_MUL_FLOAT32();
+TFLMRegistration Register_MUL_INT32();
+#else
+// Fallback registration
+inline TFLMRegistration Register_MUL_FLOAT32() { return Register_MUL(); }
+inline TFLMRegistration Register_MUL_INT32() { return Register_MUL(); }
 #endif
 
 }  // namespace micro
 using micro::OpDataMul;
 using micro::Register_MUL;
+using micro::Register_MUL_FLOAT32;
+using micro::Register_MUL_INT16;
+using micro::Register_MUL_INT32;
 using micro::Register_MUL_INT8;
 }  // namespace tflite
 
