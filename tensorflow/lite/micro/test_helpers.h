@@ -191,6 +191,9 @@ const Model* GetModelWithIfAndSubgraphInputTensorOverlap();
 // Returns a flatbuffer model with null subgraph/operator inputs and outputs.
 const Model* GetSimpleModelWithNullInputsAndOutputs();
 
+// Returns a flatbuffer model whose subgraph has no inputs or outputs vector.
+const Model* GetModelWithoutSubgraphInputsOutputs();
+
 // Returns a flatbuffer model with no inputs and two outputs, the second
 // of which has the supplied shape.
 const Model* GetNoOpModelWithTensorShape(

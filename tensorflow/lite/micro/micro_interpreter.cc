@@ -39,6 +39,17 @@ MemoryPlannerType FlagToMemoryPlannerType(bool preserve_all_tensors) {
     return MemoryPlannerType::kGreedy;
   }
 }
+
+// An empty flatbuffers vector is its length, zero.
+constexpr flatbuffers::uoffset_t kEmptyVector = 0;
+
+const flatbuffers::Vector<int32_t>& VectorOrEmpty(
+    const flatbuffers::Vector<int32_t>* vector) {
+  return vector != nullptr
+             ? *vector
+             : *reinterpret_cast<const flatbuffers::Vector<int32_t>*>(
+                   &kEmptyVector);
+}
 }  // namespace
 
 MicroInterpreter::MicroInterpreter(const Model* model,
@@ -280,6 +291,14 @@ TfLiteStatus MicroInterpreter::Invoke() {
     TF_LITE_ENSURE_STATUS(AllocateTensors());
   }
   return graph_.InvokeSubgraph(0);
+}
+
+const flatbuffers::Vector<int32_t>& MicroInterpreter::inputs() const {
+  return VectorOrEmpty(model_->subgraphs()->Get(0)->inputs());
+}
+
+const flatbuffers::Vector<int32_t>& MicroInterpreter::outputs() const {
+  return VectorOrEmpty(model_->subgraphs()->Get(0)->outputs());
 }
 
 TfLiteTensor* MicroInterpreter::input(size_t index) {

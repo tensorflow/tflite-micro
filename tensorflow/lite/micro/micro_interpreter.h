@@ -86,12 +86,8 @@ class MicroInterpreter {
   TfLiteStatus SetMicroExternalContext(void* external_context_payload);
 
   TfLiteTensor* input(size_t index);
-  size_t inputs_size() const {
-    return model_->subgraphs()->Get(0)->inputs()->size();
-  }
-  const flatbuffers::Vector<int32_t>& inputs() const {
-    return *model_->subgraphs()->Get(0)->inputs();
-  }
+  size_t inputs_size() const { return inputs().size(); }
+  const flatbuffers::Vector<int32_t>& inputs() const;
   TfLiteTensor* input_tensor(size_t index) { return input(index); }
   template <class T>
   T* typed_input_tensor(int tensor_index) {
@@ -104,12 +100,8 @@ class MicroInterpreter {
   }
 
   TfLiteTensor* output(size_t index);
-  size_t outputs_size() const {
-    return model_->subgraphs()->Get(0)->outputs()->size();
-  }
-  const flatbuffers::Vector<int32_t>& outputs() const {
-    return *model_->subgraphs()->Get(0)->outputs();
-  }
+  size_t outputs_size() const { return outputs().size(); }
+  const flatbuffers::Vector<int32_t>& outputs() const;
   TfLiteTensor* output_tensor(size_t index) { return output(index); }
   template <class T>
   T* typed_output_tensor(int tensor_index) {

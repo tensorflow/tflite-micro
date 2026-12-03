@@ -91,4 +91,15 @@ TEST(MicroInterpreterGraphTest, TestResetVariableTensor) {
   EXPECT_EQ(kTfLiteError, interpreter.ResetVariableTensor(1, 100));
 }
 
+TEST(MicroInterpreterGraphTest, TestSubgraphWithoutInputsOutputs) {
+  // In this model, subgraph 1 lacks the inputs and outputs vectors.
+  const tflite::Model* model =
+      tflite::testing::GetSimpleModelWithNullInputsAndOutputs();
+  ASSERT_NE(nullptr, model);
+
+  tflite::MicroInterpreterGraph graph(nullptr, model, nullptr, nullptr);
+  EXPECT_EQ(static_cast<size_t>(0), graph.NumSubgraphInputs(1));
+  EXPECT_EQ(static_cast<size_t>(0), graph.NumSubgraphOutputs(1));
+}
+
 TF_LITE_MICRO_TESTS_MAIN
