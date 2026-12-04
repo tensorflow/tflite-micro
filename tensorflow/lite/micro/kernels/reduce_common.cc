@@ -13,6 +13,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
+#include <type_traits>
+
 #include "tensorflow/lite/micro/builtin_op_data.h"
 #include "tensorflow/lite/micro/kernels/internal/quantization_util.h"
 #include "tensorflow/lite/micro/kernels/internal/reference/integer_ops/mean.h"
@@ -100,19 +102,6 @@ TfLiteStatus QuantizedMeanOrSum(TfLiteContext* context, TfLiteNode* node,
       tflite::micro::GetTensorData<int>(axis), op_data->num_axis,
       params->keep_dims, input_iter, resolved_axis, temp_sum, compute_sum);
   TF_LITE_ENSURE(context, result);
-
-  return kTfLiteOk;
-}
-
-template <typename integer_type>
-TfLiteStatus EvalIntegerMean(TfLiteContext* context, TfLiteNode* node,
-                             int num_axis, OpDataReduce* op_data,
-                             int* input_iter, int* resolved_axis) {
-  int32_t* temp_sum = static_cast<int32_t*>(
-      context->GetScratchBuffer(context, op_data->scratch_accumulator_idx));
-
-  QuantizedMeanOrSum<integer_type>(context, node, input_iter, resolved_axis,
-                                   temp_sum, op_data, /*compute_sum=*/false);
 
   return kTfLiteOk;
 }
@@ -304,70 +293,100 @@ TfLiteStatus PrepareAllHelper(TfLiteContext* context, TfLiteNode* node,
   return kTfLiteOk;
 }
 
-TfLiteStatus EvalMeanHelper(TfLiteContext* context, TfLiteNode* node,
-                            OpDataReduce* op_data) {
+template <typename T>
+TfLiteStatus MeanEvalReference(TfLiteContext* context, TfLiteNode* node,
+                               const OpDataReduce& op_data) {
   const TfLiteEvalTensor* input =
       tflite::micro::GetEvalInput(context, node, kReduceInputTensor);
   const TfLiteEvalTensor* axis =
       tflite::micro::GetEvalInput(context, node, kReduceAxisTensor);
   TfLiteEvalTensor* output =
       tflite::micro::GetEvalOutput(context, node, kReduceOutputTensor);
-  TfLiteReducerParams* params =
-      reinterpret_cast<TfLiteReducerParams*>(node->builtin_data);
+  const TfLiteReducerParams* params =
+      static_cast<const TfLiteReducerParams*>(node->builtin_data);
 
-  int num_axis = static_cast<int>(ElementCount(*axis->dims));
   int* input_iter = static_cast<int*>(
-      context->GetScratchBuffer(context, op_data->scratch_input_iter_idx));
+      context->GetScratchBuffer(context, op_data.scratch_input_iter_idx));
   int* resolved_axis = static_cast<int*>(
-      context->GetScratchBuffer(context, op_data->scratch_resolved_axis_idx));
+      context->GetScratchBuffer(context, op_data.scratch_resolved_axis_idx));
+  if (input_iter == nullptr || resolved_axis == nullptr) {
+    return kTfLiteError;
+  }
+
+  if constexpr (std::is_same<T, float>::value) {
+    int num_axis = static_cast<int>(ElementCount(*axis->dims));
+    tflite::micro::MeanParams op_params;
+    ResolveAxis(tflite::micro::GetTensorData<int>(axis), num_axis, &op_params);
+
+    // Special case mean implementation exists for 4D mean across axes 1 and 2.
+    bool special_case_4d_axes_1_and_2 =
+        input->dims->size == 4 && op_params.axis_count == 2 &&
+        ((op_params.axis[0] == 1 && op_params.axis[1] == 2) ||
+         (op_params.axis[0] == 2 && op_params.axis[1] == 1));
+
+    // Defer to specialized implementation for 4D Mean across axes 1 & 2.
+    if (params->keep_dims && special_case_4d_axes_1_and_2) {
+      reference_ops::Mean(op_params, tflite::micro::GetTensorShape(input),
+                          tflite::micro::GetTensorData<float>(input),
+                          tflite::micro::GetTensorShape(output),
+                          tflite::micro::GetTensorData<float>(output));
+      return kTfLiteOk;
+    }
+
+    const bool ok = reference_ops::Mean(
+        tflite::micro::GetTensorData<float>(input), input->dims->data,
+        input->dims->size, tflite::micro::GetTensorData<float>(output),
+        output->dims->data, output->dims->size,
+        tflite::micro::GetTensorData<int>(axis), num_axis, params->keep_dims,
+        input_iter, resolved_axis, tflite::micro::GetTensorData<float>(output));
+    return ok ? kTfLiteOk : kTfLiteError;
+  } else {
+    int32_t* temp_sum = static_cast<int32_t*>(
+        context->GetScratchBuffer(context, op_data.scratch_accumulator_idx));
+    if (temp_sum == nullptr) {
+      return kTfLiteError;
+    }
+
+    const bool ok = reference_ops::QuantizedMeanOrSum<T, int32_t>(
+        tflite::micro::GetTensorData<T>(input), op_data.input_zp,
+        input->dims->data, input->dims->size,
+        tflite::micro::GetTensorData<T>(output), op_data.multiplier,
+        op_data.shift, op_data.output_zp, output->dims->data,
+        output->dims->size, tflite::micro::GetTensorData<int>(axis),
+        op_data.num_axis, params->keep_dims, input_iter, resolved_axis,
+        temp_sum, /*compute_sum=*/false);
+    return ok ? kTfLiteOk : kTfLiteError;
+  }
+}
+
+template TfLiteStatus MeanEvalReference<float>(TfLiteContext* context,
+                                               TfLiteNode* node,
+                                               const OpDataReduce& op_data);
+template TfLiteStatus MeanEvalReference<int8_t>(TfLiteContext* context,
+                                                TfLiteNode* node,
+                                                const OpDataReduce& op_data);
+template TfLiteStatus MeanEvalReference<int16_t>(TfLiteContext* context,
+                                                 TfLiteNode* node,
+                                                 const OpDataReduce& op_data);
+
+TfLiteStatus EvalMeanHelper(TfLiteContext* context, TfLiteNode* node,
+                            OpDataReduce* op_data) {
+  TFLITE_DCHECK(op_data != nullptr);
+  const TfLiteEvalTensor* input =
+      tflite::micro::GetEvalInput(context, node, kReduceInputTensor);
 
   switch (input->type) {
-    case kTfLiteFloat32: {
-      tflite::micro::MeanParams op_params;
-      ResolveAxis(tflite::micro::GetTensorData<int>(axis), num_axis,
-                  &op_params);
-
-      // Special case mean implementation exists for 4D mean across axes 1
-      // and 2.
-      bool special_case_4d_axes_1_and_2 =
-          input->dims->size == 4 && op_params.axis_count == 2 &&
-          ((op_params.axis[0] == 1 && op_params.axis[1] == 2) ||
-           (op_params.axis[0] == 2 && op_params.axis[1] == 1));
-
-      // Defer to specialized implementation for 4D Mean across axes 1 & 2.
-      if (params->keep_dims && special_case_4d_axes_1_and_2) {
-        reference_ops::Mean(op_params, tflite::micro::GetTensorShape(input),
-                            tflite::micro::GetTensorData<float>(input),
-                            tflite::micro::GetTensorShape(output),
-                            tflite::micro::GetTensorData<float>(output));
-      } else {
-        TF_LITE_ENSURE(
-            context,
-            reference_ops::Mean(
-                tflite::micro::GetTensorData<float>(input), input->dims->data,
-                input->dims->size, tflite::micro::GetTensorData<float>(output),
-                output->dims->data, output->dims->size,
-                tflite::micro::GetTensorData<int>(axis), num_axis,
-                params->keep_dims, input_iter, resolved_axis,
-                tflite::micro::GetTensorData<float>(output)));
-      }
-    } break;
-    case kTfLiteInt8: {
-      TF_LITE_ENSURE_OK(
-          context, EvalIntegerMean<int8_t>(context, node, num_axis, op_data,
-                                           input_iter, resolved_axis));
-    } break;
-    case kTfLiteInt16: {
-      TF_LITE_ENSURE_OK(
-          context, EvalIntegerMean<int16_t>(context, node, num_axis, op_data,
-                                            input_iter, resolved_axis));
-    } break;
+    case kTfLiteFloat32:
+      return MeanEvalReference<float>(context, node, *op_data);
+    case kTfLiteInt8:
+      return MeanEvalReference<int8_t>(context, node, *op_data);
+    case kTfLiteInt16:
+      return MeanEvalReference<int16_t>(context, node, *op_data);
     default:
-      TF_LITE_ENSURE_MSG(context, false,
-                         "Currently, only float32, int8 or int16 input type "
-                         "is supported.");
+      MicroPrintf(
+          "Currently, only float32, int8 or int16 input type is supported.");
+      return kTfLiteError;
   }
-  return kTfLiteOk;
 }
 
 TfLiteStatus EvalMaxHelper(TfLiteContext* context, TfLiteNode* node,
