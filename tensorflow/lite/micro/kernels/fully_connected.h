@@ -119,7 +119,7 @@ inline TFLMRegistration Register_FULLY_CONNECTED_INT16() {
 
 #endif
 
-#if defined(CMSIS_NN)
+#if defined(CMSIS_NN) || defined(XTENSA)
 // Returns a TFLMRegistration struct for kernel variant that only supports
 // int8 and int4 packed kernels.
 TFLMRegistration Register_FULLY_CONNECTED_INT4();
