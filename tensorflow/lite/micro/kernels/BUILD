@@ -1600,6 +1600,7 @@ tflm_cc_test(
         "//tensorflow/lite/micro:micro_common",
         "//tensorflow/lite/micro:op_resolvers",
         "//tensorflow/lite/micro:test_helpers",
+        "//tensorflow/lite/micro/kernels/internal:reference_base",
         "//tensorflow/lite/micro/testing:micro_test",
     ],
 )

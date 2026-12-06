@@ -95,20 +95,21 @@ inline void StridedSlice(const DynamicStridedSliceParams& op_params,
                          const RuntimeShape& output_shape,
                          SequentialTensorWriter<T>* writer) {
   const int dims = input_shape.DimensionsCount();
-  std::vector<int> starts(dims);
-  std::vector<int> stops(dims);
-  std::vector<int> input_strides(dims);
   if (dims == 0) {
     writer->Write(0);
     return;
   }
-  input_strides[dims - 1] = 1;
+  RuntimeShape starts(dims);
+  RuntimeShape stops(dims);
+  RuntimeShape input_strides(dims);
+  input_strides.SetDim(dims - 1, 1);
   for (int i = dims - 2; i >= 0; --i) {
-    input_strides[i] = input_strides[i + 1] * input_shape.Dims(i + 1);
+    input_strides.SetDim(i, input_strides.Dims(i + 1) * input_shape.Dims(i + 1));
   }
   for (int axis = 0; axis < dims; ++axis) {
-    starts[axis] = StartForAxis(op_params, input_shape, axis);
-    stops[axis] = EndForAxis(op_params, input_shape, axis, starts[axis]);
+    const int start = StartForAxis(op_params, input_shape, axis);
+    starts.SetDim(axis, start);
+    stops.SetDim(axis, EndForAxis(op_params, input_shape, axis, start));
   }
 
   auto loop_condition = [](int index, int stop, int stride) {
@@ -119,10 +120,10 @@ inline void StridedSlice(const DynamicStridedSliceParams& op_params,
       writer->Write(input_index);
       return;
     }
-    for (int offset = starts[axis];
-         loop_condition(offset, stops[axis], op_params.strides[axis]);
+    for (int offset = starts.Dims(axis);
+         loop_condition(offset, stops.Dims(axis), op_params.strides[axis]);
          offset += op_params.strides[axis]) {
-      write_slice(axis + 1, input_index + offset * input_strides[axis]);
+      write_slice(axis + 1, input_index + offset * input_strides.Dims(axis));
     }
   };
   write_slice(/*axis=*/0, /*input_index=*/0);

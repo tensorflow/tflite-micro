@@ -17,6 +17,7 @@ limitations under the License.
 #include <cstdint>
 
 #include "tensorflow/lite/micro/builtin_op_data.h"
+#include "tensorflow/lite/micro/kernels/internal/reference/strided_slice.h"
 #include "tensorflow/lite/micro/kernels/kernel_runner.h"
 #include "tensorflow/lite/micro/micro_common.h"
 #include "tensorflow/lite/micro/test_helpers.h"
@@ -140,6 +141,40 @@ void TestStridedSliceQuantized(int* input_shape, int* begin_shape,
 }  // namespace
 }  // namespace testing
 }  // namespace tflite
+
+TEST(StridedSliceTest, DynamicScalar) {
+  const tflite::micro::RuntimeShape scalar;
+  const tflite::micro::reference_ops::DynamicStridedSliceParams params;
+  const int input = 42;
+  int output = 0;
+  tflite::micro::reference_ops::StridedSlice(params, scalar, &input, scalar,
+                                           &output);
+  EXPECT_EQ(42, output);
+}
+
+TEST(StridedSliceTest, DynamicReverseFirstAxisAtMaxRank) {
+  constexpr int rank = tflite::micro::RuntimeShape::kMaxSmallSize;
+  tflite::micro::RuntimeShape shape(rank, 1);
+  shape.SetDim(0, 2);
+  shape.SetDim(rank - 1, 2);
+
+  tflite::micro::reference_ops::DynamicStridedSliceParams params;
+  params.start_indices.assign(rank, 0);
+  params.stop_indices.assign(rank, 1);
+  params.stop_indices.back() = 2;
+  params.strides.assign(rank, 1);
+  params.strides[0] = -1;
+  params.begin_mask = 1;
+  params.end_mask = 1;
+
+  const int input[] = {1, 2, 3, 4};
+  int output[4] = {};
+  tflite::micro::reference_ops::StridedSlice(params, shape, input, shape, output);
+  EXPECT_EQ(3, output[0]);
+  EXPECT_EQ(4, output[1]);
+  EXPECT_EQ(1, output[2]);
+  EXPECT_EQ(2, output[3]);
+}
 
 TEST(StridedSliceTest, UnsupportedInputSize) {
   int input_shape[] = {5, 2, 2, 2, 2, 2};
