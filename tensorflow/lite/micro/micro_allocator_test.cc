@@ -18,6 +18,7 @@ limitations under the License.
 #include <cstdint>
 
 #include "tensorflow/lite/micro/arena_allocator/single_arena_buffer_allocator.h"
+#include "tensorflow/lite/micro/compatibility.h"
 #include "tensorflow/lite/micro/kernels/kernel_util.h"
 #include "tensorflow/lite/micro/memory_helpers.h"
 #include "tensorflow/lite/micro/memory_planner/greedy_memory_planner.h"
@@ -351,6 +352,9 @@ TEST(MicroAllocatorTest, ReplayWithUnalignedArenaEnd) {
    public:
     explicit TestAllocator(tflite::SingleArenaBufferAllocator* arena)
         : MicroAllocator(arena, nullptr) {}
+
+   private:
+    TF_LITE_REMOVE_VIRTUAL_DELETE
   };
 
   alignas(16) uint8_t arena[48];
@@ -476,7 +480,11 @@ TEST(MicroAllocatorTest, AlignCustomPlannerScratch) {
                 static_cast<size_t>(size));
       return GreedyMemoryPlanner::Init(buffer, size);
     }
-  } planner;
+
+   private:
+    TF_LITE_REMOVE_VIRTUAL_DELETE
+  };
+  Planner planner;
   alignas(tflite::MicroArenaBufferAlignment()) uint8_t arena[2048];
   const auto* model = tflite::testing::GetSimpleMockModel();
   auto* allocator =

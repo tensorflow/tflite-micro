@@ -609,6 +609,7 @@ tflm_cc_test(
         ":micro_allocator",
         ":micro_arena_constants",
         ":micro_common",
+        ":micro_compatibility",
         ":test_helpers",
         "//tensorflow/lite/micro/arena_allocator:simple_memory_allocator",
         "//tensorflow/lite/micro/kernels:kernel_util",
