@@ -13,8 +13,10 @@
 # limitations under the License.
 """Tests for DECODE operator custom registrations backed by Python."""
 
+import gc
 import numpy as np
 import unittest
+import weakref
 
 from tflite_micro.python.tflite_micro import runtime
 from tflite_micro.tensorflow.lite.micro.python import (
@@ -238,6 +240,15 @@ class DecodeCustomTest(unittest.TestCase):
     interpreter.set_input(np.zeros(_SHAPE, dtype=np.float32), 0)
     with self.assertRaises(ValueError):
       interpreter.invoke()
+
+  def test_instances_released(self):
+    interpreter = _interpreter({_CUSTOM_TYPE: ScaleDecodeState})
+    self._check_invoke(interpreter)
+    state = weakref.ref(ScaleDecodeState.instances.pop())
+    self.assertIsNotNone(state())
+    del interpreter
+    gc.collect()
+    self.assertIsNone(state())
 
   def test_invalid_registrations(self):
     for registrations in (

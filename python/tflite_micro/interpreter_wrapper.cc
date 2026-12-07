@@ -20,6 +20,7 @@ limitations under the License.
 #include <cstring>
 #include <memory>
 #include <new>
+#include <utility>
 #include <vector>
 
 #include "tensorflow/lite/micro/micro_allocator.h"
@@ -302,17 +303,15 @@ PyObject* GetEvalTensorDetails(const TfLiteEvalTensor* eval_tensor) {
 // returns.
 class PythonDecodeState : public DecodeState {
  public:
-  // `instance` is borrowed: PythonDecodeRegistrations keeps it alive for the
-  // life of the interpreter.
   PythonDecodeState(const TfLiteContext* context,
-                    MicroProfilerInterface* profiler, PyObject* instance)
-      : DecodeState(context, profiler), instance_(instance) {}
+                    MicroProfilerInterface* profiler, py::object instance)
+      : DecodeState(context, profiler), instance_(std::move(instance)) {}
 
   TfLiteStatus Setup(const TfLiteTensor& input, const TfLiteTensor& ancillary,
                      const TfLiteTensor& output) override {
     try {
       // The output may not have memory yet, so its "tensor_data" is None.
-      py::handle(instance_).attr("setup")(
+      instance_.attr("setup")(
           ToDetails(input), ToDetails(ancillary),
           NewReadOnlyTensorDetails(output.type, output.dims, py::none()));
     } catch (pybind11::error_already_set& e) {
@@ -330,7 +329,7 @@ class PythonDecodeState : public DecodeState {
       const size_t output_bytes = EvalTensorBytes(&output);
       py::object output_data = NewTensorArray(
           output.type, output.dims, output.data.data, output_bytes, true);
-      py::handle(instance_).attr("decode")(
+      instance_.attr("decode")(
           ToDetails(input), ToDetails(ancillary),
           NewReadOnlyTensorDetails(output.type, output.dims, output_data));
 
@@ -367,7 +366,8 @@ class PythonDecodeState : public DecodeState {
                        EvalTensorBytes(&tensor), false));
   }
 
-  PyObject* const instance_;
+  // The Python Interpreter.DecodeState instance.
+  const py::object instance_;
 
   TF_LITE_REMOVE_VIRTUAL_DELETE
 };
@@ -376,7 +376,7 @@ class PythonDecodeState : public DecodeState {
 
 // The DECODE operator custom registrations of one InterpreterWrapper, each
 // backed by a Python Interpreter.DecodeState subclass. Owns the registration
-// array given to the MicroInterpreter and the Python DecodeState instances it
+// array given to the MicroInterpreter and the PythonDecodeState objects it
 // creates, so it must outlive the MicroInterpreter.
 class PythonDecodeRegistrations {
  public:
@@ -436,16 +436,29 @@ class PythonDecodeRegistrations {
       return nullptr;
     }
 
-    void* buffer = GetMicroContext(&context)->AllocatePersistentBuffer(
-        sizeof(PythonDecodeState));
-    if (buffer == nullptr) {
+    // Allocated on the heap rather than in the arena, so that the destructor
+    // runs and releases the Python instance.
+    StatePtr state(new (std::nothrow) PythonDecodeState(&context, profiler,
+                                                        std::move(instance)));
+    if (state == nullptr) {
+      PyErr_NoMemory();
+      MicroPrintf("Failed to allocate Python DecodeState for type %u",
+                  registrations_[index].type);
       return nullptr;
     }
-    DecodeState* state =
-        new (buffer) PythonDecodeState(&context, profiler, instance.ptr());
-    instances_.push_back(std::move(instance));
-    return state;
+    states_.push_back(std::move(state));
+    return states_.back().get();
   }
+
+  // TF_LITE_REMOVE_VIRTUAL_DELETE can make the class's operator delete a
+  // no-op, so destroy the state and free its memory explicitly.
+  struct StateDeleter {
+    void operator()(PythonDecodeState* state) const {
+      state->~PythonDecodeState();
+      ::operator delete(state);
+    }
+  };
+  using StatePtr = std::unique_ptr<PythonDecodeState, StateDeleter>;
 
   // Every live PythonDecodeRegistrations. Accessed only with the GIL held.
   static std::vector<PythonDecodeRegistrations*>& Instances() {
@@ -456,10 +469,8 @@ class PythonDecodeRegistrations {
   std::vector<MicroContext::CustomDecodeRegistration> registrations_;
   // The Python class for each element of `registrations_`.
   std::vector<py::object> classes_;
-  // The Python DecodeState instances created, kept alive for the life of the
-  // MicroInterpreter, whose PythonDecodeState objects hold borrowed
-  // references to them.
-  std::vector<py::object> instances_;
+  // The states created for the MicroInterpreter, which holds pointers to them.
+  std::vector<StatePtr> states_;
 };
 
 InterpreterWrapper::~InterpreterWrapper() {

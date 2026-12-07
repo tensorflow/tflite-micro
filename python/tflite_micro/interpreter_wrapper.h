@@ -76,10 +76,10 @@ class InterpreterWrapper {
   //  1. `interpreter_` keeps a pointer to the registration array this owns
   //     (see MicroInterpreter::SetCustomDecodeRegistrations), and calls into
   //     it while preparing the DECODE operators.
-  //  2. This owns the Python DecodeState instances. The C++ DecodeState
-  //     objects `interpreter_` uses hold borrowed pointers to them, and call
-  //     their `decode` methods on every invocation.
-  // The destructor meets this by deleting `interpreter_` in its body, before
+  //  2. This owns the C++ DecodeState objects, each of which owns a Python
+  //     DecodeState instance. `interpreter_` holds pointers to them, and calls
+  //     them on every invocation.
+  // The destructor deletes `interpreter_` in its body, so it is gone before
   // this member is destroyed.
   std::unique_ptr<PythonDecodeRegistrations> decode_registrations_;
   tflite::MicroInterpreter* interpreter_;
