@@ -15,6 +15,7 @@ limitations under the License.
 
 #include "tensorflow/lite/micro/arena_allocator/single_arena_buffer_allocator.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <new>
@@ -100,6 +101,7 @@ TfLiteStatus SingleArenaBufferAllocator::ResizeBuffer(uint8_t* resizable_buf,
   }
   head_ = aligned_result + size;
   temp_ = head_;
+  UpdatePeakUsage();
 
   return kTfLiteOk;
 }
@@ -118,6 +120,7 @@ uint8_t* SingleArenaBufferAllocator::AllocatePersistentBuffer(
     return nullptr;
   }
   tail_ = aligned_result;
+  UpdatePeakUsage();
   return aligned_result;
 }
 
@@ -133,6 +136,7 @@ uint8_t* SingleArenaBufferAllocator::AllocateTemp(size_t size,
     return nullptr;
   }
   temp_ = aligned_result + size;
+  UpdatePeakUsage();
   temp_buffer_ptr_check_sum_ ^= (reinterpret_cast<intptr_t>(aligned_result));
   temp_buffer_count_++;
   return aligned_result;
@@ -181,6 +185,14 @@ size_t SingleArenaBufferAllocator::GetAvailableMemory(size_t alignment) const {
   uint8_t* const aligned_temp = AlignPointerUp(temp_, alignment);
   uint8_t* const aligned_tail = AlignPointerDown(tail_, alignment);
   return aligned_tail - aligned_temp;
+}
+
+void SingleArenaBufferAllocator::UpdatePeakUsage() {
+  const size_t non_persistent = GetNonPersistentUsedBytes();
+  peak_non_persistent_bytes_ =
+      std::max(peak_non_persistent_bytes_, non_persistent);
+  peak_bytes_ =
+      std::max(peak_bytes_, non_persistent + GetPersistentUsedBytes());
 }
 
 size_t SingleArenaBufferAllocator::GetUsedBytes() const {

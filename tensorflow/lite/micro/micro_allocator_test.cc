@@ -345,6 +345,32 @@ TEST(MicroAllocatorTest, TestMockModelAllocation) {
                                                        /*num_subgraphs=*/1);
 }
 
+TEST(MicroAllocatorTest, ReuseSeparateArenaPeaks) {
+  constexpr size_t alignment = tflite::MicroArenaBufferAlignment();
+  alignas(alignment) uint8_t persistent[1024];
+  alignas(alignment) uint8_t non_persistent[1024];
+  const auto* model = tflite::testing::GetSimpleMockModel();
+  tflite::ScratchBufferHandle* handles = nullptr;
+  auto* allocator = tflite::MicroAllocator::Create(
+      persistent, sizeof(persistent), non_persistent, sizeof(non_persistent));
+  auto* allocations = allocator->StartModelAllocation(model);
+  ASSERT_NE(nullptr, allocations);
+  ASSERT_EQ(kTfLiteOk,
+            allocator->FinishModelAllocation(model, allocations, &handles));
+  const size_t tail =
+      tflite::AlignSizeUp(allocator->persistent_used_bytes(), alignment);
+  const size_t head = tflite::AlignSizeUp(
+      allocator->peak_non_persistent_used_bytes(), alignment);
+  EXPECT_EQ(tail + head, allocator->required_bytes());
+
+  allocator =
+      tflite::MicroAllocator::Create(persistent, tail, non_persistent, head);
+  allocations = allocator->StartModelAllocation(model);
+  ASSERT_NE(nullptr, allocations);
+  EXPECT_EQ(kTfLiteOk,
+            allocator->FinishModelAllocation(model, allocations, &handles));
+}
+
 TEST(MicroAllocatorTest, TestMockModelAllocationInTwoSeparateArenas) {
   const tflite::Model* model = tflite::testing::GetSimpleMockModel();
   tflite::ScratchBufferHandle* scratch_buffer_handles = nullptr;
@@ -388,6 +414,49 @@ TEST(MicroAllocatorTest, TestMockModelAllocationInTwoSeparateArenas) {
   tflite::testing::VerifyRegistrationAndNodeAllocation(subgraph_allocations,
                                                        /*count=*/2,
                                                        /*num_subgraphs=*/1);
+}
+
+TEST(MicroAllocatorTest, EmptyPlanDoesNotReserveTheRemainingArena) {
+  const auto* model = tflite::testing::GetModelWithoutSubgraphInputsOutputs();
+  tflite::GreedyMemoryPlanner planner;
+  alignas(tflite::MicroArenaBufferAlignment()) uint8_t arena[2048];
+  auto* allocator =
+      tflite::MicroAllocator::Create(arena, sizeof(arena), &planner);
+  auto* allocations = allocator->StartModelAllocation(model);
+  ASSERT_NE(nullptr, allocations);
+  // Supply the model's only tensor so there are no buffers to plan.
+  float tensor = 0;
+  allocations[0].tensors[0].data.f = &tensor;
+  tflite::ScratchBufferHandle* handles = nullptr;
+  ASSERT_EQ(kTfLiteOk,
+            allocator->FinishModelAllocation(model, allocations, &handles));
+  EXPECT_EQ(0, planner.GetBufferCount());
+  EXPECT_LT(allocator->required_bytes(), sizeof(arena));
+}
+
+TEST(MicroAllocatorTest, AlignCustomPlannerScratch) {
+  class Planner : public tflite::GreedyMemoryPlanner {
+   public:
+    size_t GetScratchBufferSize(size_t count, size_t available) const override {
+      return GreedyMemoryPlanner::GetScratchBufferSize(count, available) + 1;
+    }
+    TfLiteStatus Init(unsigned char* buffer, int size) override {
+      constexpr size_t alignment = tflite::MicroArenaBufferAlignment();
+      EXPECT_EQ(0u, reinterpret_cast<uintptr_t>(buffer) % alignment);
+      EXPECT_EQ(tflite::AlignSizeUp(3 * per_buffer_size() + 1, alignment),
+                static_cast<size_t>(size));
+      return GreedyMemoryPlanner::Init(buffer, size);
+    }
+  } planner;
+  alignas(tflite::MicroArenaBufferAlignment()) uint8_t arena[2048];
+  const auto* model = tflite::testing::GetSimpleMockModel();
+  auto* allocator =
+      tflite::MicroAllocator::Create(arena, sizeof(arena), &planner);
+  auto* allocations = allocator->StartModelAllocation(model);
+  ASSERT_NE(nullptr, allocations);
+  tflite::ScratchBufferHandle* handles = nullptr;
+  EXPECT_EQ(kTfLiteOk,
+            allocator->FinishModelAllocation(model, allocations, &handles));
 }
 
 TEST(MicroAllocatorTest, TestMockModelAllocationWithGivenMemoryPlanner) {

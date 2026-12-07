@@ -14,6 +14,8 @@ limitations under the License.
 ==============================================================================*/
 #include "tensorflow/lite/micro/arena_allocator/non_persistent_arena_buffer_allocator.h"
 
+#include <algorithm>
+
 #include "tensorflow/lite/micro/memory_helpers.h"
 #include "tensorflow/lite/micro/micro_log.h"
 
@@ -42,6 +44,7 @@ uint8_t* NonPersistentArenaBufferAllocator::AllocateTemp(size_t size,
     return nullptr;
   }
   next_temp_ = aligned_result + size;
+  peak_bytes_ = std::max(peak_bytes_, GetNonPersistentUsedBytes());
   temp_buffer_ptr_check_sum_ ^= reinterpret_cast<intptr_t>(aligned_result);
   temp_buffer_count_++;
   return aligned_result;
@@ -124,6 +127,7 @@ TfLiteStatus NonPersistentArenaBufferAllocator::ResizeBuffer(
   head_temp_ = expect_resizable_buf + size;
   next_temp_ = head_temp_;
 
+  peak_bytes_ = std::max(peak_bytes_, GetNonPersistentUsedBytes());
   return kTfLiteOk;
 }
 

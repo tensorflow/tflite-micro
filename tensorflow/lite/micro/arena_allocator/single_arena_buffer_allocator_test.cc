@@ -20,6 +20,25 @@ limitations under the License.
 #include "tensorflow/lite/micro/test_helpers.h"
 #include "tensorflow/lite/micro/testing/micro_test_v2.h"
 
+TEST(SingleArenaBufferAllocatorTest, PeakTracksSimultaneousAllocations) {
+  uint8_t arena[128];
+  tflite::SingleArenaBufferAllocator allocator(arena, sizeof(arena));
+  ASSERT_NE(nullptr, allocator.AllocatePersistentBuffer(16, 1));
+  uint8_t* temp = allocator.AllocateTemp(64, 1);
+  ASSERT_NE(nullptr, temp);
+  allocator.DeallocateTemp(temp);
+  ASSERT_EQ(kTfLiteOk, allocator.ResetTempAllocations());
+  ASSERT_NE(nullptr, allocator.AllocatePersistentBuffer(32, 1));
+  EXPECT_EQ(0u, allocator.GetNonPersistentUsedBytes());
+  EXPECT_EQ(64u, allocator.GetPeakNonPersistentUsedBytes());
+  EXPECT_EQ(48u, allocator.GetPersistentUsedBytes());
+  EXPECT_EQ(80u, allocator.GetPeakUsedBytes(48));
+
+  ASSERT_EQ(kTfLiteOk, allocator.ReserveNonPersistentOverlayMemory(40, 1));
+  EXPECT_EQ(88u, allocator.GetPeakUsedBytes(48));
+  EXPECT_EQ(64u, allocator.GetPeakNonPersistentUsedBytes());
+}
+
 TEST(SingleArenaBufferAllocatorTest, TestEnsureHeadSizeSimpleAlignment) {
   constexpr size_t arena_size = 1024;
   uint8_t arena[arena_size];

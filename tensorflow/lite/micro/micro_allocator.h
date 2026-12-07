@@ -253,9 +253,17 @@ class MicroAllocator {
   // next node prepare block.
   TfLiteStatus FinishPrepareNodeAllocations(int node_id);
 
-  // Returns the arena usage in bytes, only available after
-  // `FinishModelAllocation`. Otherwise, it will return 0.
+  // Current usage includes temporary allocations until they are reset.
   size_t used_bytes() const;
+  size_t persistent_used_bytes() const;
+  size_t non_persistent_used_bytes() const;
+  size_t peak_non_persistent_used_bytes() const;
+
+  // Peak space required, rounded up to the arena alignment. For separate
+  // arenas, this includes the capacity required by each arena. Custom
+  // allocators that reuse memory must implement peak tracking. Custom planners
+  // should report their scratch requirement to avoid counting unused space.
+  size_t required_bytes() const;
 
   TfLiteBridgeBuiltinDataAllocator* GetBuiltinDataAllocator();
 

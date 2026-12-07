@@ -96,6 +96,12 @@ class SingleArenaBufferAllocator : public INonPersistentBufferAllocator,
 
   // Returns the size of the head section in bytes.
   size_t GetNonPersistentUsedBytes() const override;
+  size_t GetPeakNonPersistentUsedBytes() const override {
+    return peak_non_persistent_bytes_;
+  }
+  size_t GetPeakUsedBytes(size_t /*persistent_bytes*/) const override {
+    return peak_bytes_;
+  }
 
   // Returns the size of all allocations in the tail section in bytes.
   size_t GetPersistentUsedBytes() const override;
@@ -118,6 +124,9 @@ class SingleArenaBufferAllocator : public INonPersistentBufferAllocator,
   uint8_t* tail() const;
 
  private:
+  void UpdatePeakUsage();
+  size_t peak_non_persistent_bytes_ = 0;
+  size_t peak_bytes_ = 0;
   size_t GetBufferSize() const;
   uint8_t* buffer_head_;
   uint8_t* buffer_tail_;

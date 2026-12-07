@@ -91,6 +91,18 @@ class INonPersistentBufferAllocator {
   // Returns the size of non-persistent buffer in use.
   virtual size_t GetNonPersistentUsedBytes() const = 0;
 
+  // Custom allocators that reclaim memory should override this to retain
+  // their high-water mark. For monotonic allocators current usage is the peak.
+  virtual size_t GetPeakNonPersistentUsedBytes() const {
+    return GetNonPersistentUsedBytes();
+  }
+
+  // Separate arenas must each fit their own peak. A shared arena can reuse
+  // temporary space for later persistent allocations.
+  virtual size_t GetPeakUsedBytes(size_t persistent_bytes) const {
+    return persistent_bytes + GetPeakNonPersistentUsedBytes();
+  }
+
   // Returns the number of bytes available with a given alignment. This number
   // takes in account any temporary allocations.
   virtual size_t GetAvailableMemory(size_t alignment) const = 0;

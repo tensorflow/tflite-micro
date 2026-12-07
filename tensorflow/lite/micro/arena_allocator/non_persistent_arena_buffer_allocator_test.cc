@@ -43,6 +43,22 @@ TEST(NonPersistentArenaBufferAllocatorTest, TestResizableBuffer) {
   EXPECT_EQ(static_cast<size_t>(1000), allocator.GetNonPersistentUsedBytes());
 }
 
+TEST(NonPersistentArenaBufferAllocatorTest, PeakSurvivesResetAndResize) {
+  uint8_t arena[128];
+  tflite::NonPersistentArenaBufferAllocator allocator(arena, sizeof(arena));
+  uint8_t* temp = allocator.AllocateTemp(60, 1);
+  ASSERT_NE(nullptr, temp);
+  allocator.DeallocateTemp(temp);
+  ASSERT_EQ(kTfLiteOk, allocator.ResetTempAllocations());
+  EXPECT_EQ(0u, allocator.GetNonPersistentUsedBytes());
+  EXPECT_EQ(60u, allocator.GetPeakNonPersistentUsedBytes());
+  ASSERT_EQ(kTfLiteOk, allocator.ReserveNonPersistentOverlayMemory(80, 1));
+  ASSERT_EQ(kTfLiteOk, allocator.ReserveNonPersistentOverlayMemory(20, 1));
+  EXPECT_EQ(20u, allocator.GetNonPersistentUsedBytes());
+  EXPECT_EQ(80u, allocator.GetPeakNonPersistentUsedBytes());
+  EXPECT_EQ(112u, allocator.GetPeakUsedBytes(32));
+}
+
 // Test allocate and deallocate temp buffer.
 TEST(NonPersistentArenaBufferAllocatorTest, TestTempBuffer) {
   constexpr size_t arena_size = 1024;

@@ -33,6 +33,7 @@ class LinearMemoryPlanner : public MicroMemoryPlanner {
                          int last_time_used) override;
 
   size_t GetMaximumMemorySize() override;
+  size_t GetScratchBufferSize(size_t, size_t) const override { return 0; }
   int GetBufferCount() override;
   TfLiteStatus GetOffsetForBuffer(int buffer_index, int* offset) override;
 
