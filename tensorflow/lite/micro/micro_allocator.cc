@@ -256,6 +256,28 @@ TfLiteStatus InitializeTfLiteTensorFromFlatbuffer(
   TF_LITE_ENSURE_STATUS(
       BytesRequiredForTensor(flatbuffer_tensor, &result->bytes, &type_size));
 
+  // A buffer-backed (constant) tensor's shape-derived byte size must not
+  // exceed the number of bytes actually present in its flatbuffer buffer.
+  // Kernels read constant tensors according to their declared shape, so a
+  // model whose shape claims more elements than the buffer holds would
+  // otherwise read past the end of the buffer (and of the model itself).
+  if (result->allocation_type == kTfLiteMmapRo) {
+    const tflite::Buffer* buffer =
+        (*buffers)[flatbuffer_tensor.buffer()];
+    const size_t buffer_bytes =
+        (buffer != nullptr && buffer->data() != nullptr)
+            ? buffer->data()->size()
+            : 0;
+    if (result->bytes > buffer_bytes) {
+      MicroPrintf(
+          "Tensor %s requires %zu bytes from its shape but its buffer "
+          "holds only %zu bytes.\n",
+          flatbuffer_tensor.name() ? flatbuffer_tensor.name()->c_str() : "?",
+          result->bytes, buffer_bytes);
+      return kTfLiteError;
+    }
+  }
+
   if (flatbuffer_tensor.shape() == nullptr) {
     // flatbuffer_tensor.shape() can return a nullptr in the case of a scalar
     // tensor.
