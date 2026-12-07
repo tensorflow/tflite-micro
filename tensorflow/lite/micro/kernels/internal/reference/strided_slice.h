@@ -104,7 +104,8 @@ inline void StridedSlice(const DynamicStridedSliceParams& op_params,
   RuntimeShape input_strides(dims);
   input_strides.SetDim(dims - 1, 1);
   for (int i = dims - 2; i >= 0; --i) {
-    input_strides.SetDim(i, input_strides.Dims(i + 1) * input_shape.Dims(i + 1));
+    input_strides.SetDim(i,
+                         input_strides.Dims(i + 1) * input_shape.Dims(i + 1));
   }
   for (int axis = 0; axis < dims; ++axis) {
     const int start = StartForAxis(op_params, input_shape, axis);

@@ -148,7 +148,7 @@ TEST(StridedSliceTest, DynamicScalar) {
   const int input = 42;
   int output = 0;
   tflite::micro::reference_ops::StridedSlice(params, scalar, &input, scalar,
-                                           &output);
+                                             &output);
   EXPECT_EQ(42, output);
 }
 
@@ -169,7 +169,8 @@ TEST(StridedSliceTest, DynamicReverseFirstAxisAtMaxRank) {
 
   const int input[] = {1, 2, 3, 4};
   int output[4] = {};
-  tflite::micro::reference_ops::StridedSlice(params, shape, input, shape, output);
+  tflite::micro::reference_ops::StridedSlice(params, shape, input, shape,
+                                             output);
   EXPECT_EQ(3, output[0]);
   EXPECT_EQ(4, output[1]);
   EXPECT_EQ(1, output[2]);
