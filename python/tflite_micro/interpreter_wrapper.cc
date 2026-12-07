@@ -238,28 +238,21 @@ PyObject* GetEvalTensorDetails(const TfLiteEvalTensor* eval_tensor) {
   ThrowRuntimeError(error_message);
 }
 
-// Returns a new numpy array holding a copy of the `bytes` bytes at `data`, or
-// zeros if `data` is null. The array has the tensor's shape and numpy type
-// when they describe exactly `bytes` bytes; otherwise (packed sub-byte types,
-// types numpy lacks) it is a 1-D uint8 array of the raw bytes.
+// Returns a new numpy array holding a copy of the tensor data at `data`, which
+// is `bytes` long. The array has the tensor's shape and numpy type when they
+// account for exactly `bytes`; otherwise (packed sub-byte types, types numpy
+// lacks) it is a 1-D uint8 array of the raw bytes.
 py::object NewTensorArray(TfLiteType type, const TfLiteIntArray* dims,
                           const void* data, size_t bytes, bool writeable) {
-  // Zero the array only when there is no data to copy into it.
-  auto new_array = [data](int nd, npy_intp* shape, int py_type) {
-    PyObject* array = data != nullptr ? PyArray_SimpleNew(nd, shape, py_type)
-                                      : PyArray_ZEROS(nd, shape, py_type, 0);
+  PyObject* array = nullptr;
+  const int py_type = TfLiteTypeToPyArrayType(type);
+  if (py_type != NPY_NOTYPE && py_type != NPY_USERDEF &&
+      py_type != NPY_OBJECT && py_type != NPY_STRING) {
+    std::vector<npy_intp> shape(dims->data, dims->data + dims->size);
+    array = PyArray_SimpleNew(shape.size(), shape.data(), py_type);
     if (array == nullptr) {
       throw pybind11::error_already_set();
     }
-    return array;
-  };
-
-  PyObject* array = nullptr;
-  const int py_type = TfLiteTypeToPyArrayType(type);
-  if (dims != nullptr && py_type != NPY_NOTYPE && py_type != NPY_USERDEF &&
-      py_type != NPY_OBJECT && py_type != NPY_STRING) {
-    std::vector<npy_intp> shape(dims->data, dims->data + dims->size);
-    array = new_array(shape.size(), shape.data(), py_type);
     if (static_cast<size_t>(
             PyArray_NBYTES(reinterpret_cast<PyArrayObject*>(array))) != bytes) {
       Py_DECREF(array);
@@ -268,24 +261,59 @@ py::object NewTensorArray(TfLiteType type, const TfLiteIntArray* dims,
   }
   if (array == nullptr) {
     npy_intp size = static_cast<npy_intp>(bytes);
-    array = new_array(1, &size, NPY_UINT8);
+    array = PyArray_SimpleNew(1, &size, NPY_UINT8);
+    if (array == nullptr) {
+      throw pybind11::error_already_set();
+    }
   }
 
   PyArrayObject* np_array = reinterpret_cast<PyArrayObject*>(array);
-  if (data != nullptr) {
-    std::memcpy(PyArray_DATA(np_array), data, bytes);
-  }
+  std::memcpy(PyArray_DATA(np_array), data, bytes);
   if (!writeable) {
     PyArray_CLEARFLAGS(np_array, NPY_ARRAY_WRITEABLE);
   }
   return py::reinterpret_steal<py::object>(array);
 }
 
+// Returns a read-only mapping describing a tensor, with the keys of
+// GetEvalTensorDetails:
+//   "dtype": the tensor's numpy type, or None if numpy has no such type.
+//   "shape": a read-only numpy int32 array of the tensor's dimensions.
+//   "tensor_data": `tensor_data`.
+py::object NewTensorDetails(TfLiteType type, const TfLiteIntArray* dims,
+                            py::object tensor_data) {
+  py::object dtype = py::reinterpret_steal<py::object>(
+      PyArray_TypeObjectFromType(TfLiteTypeToPyArrayType(type)));
+  if (!dtype) {
+    PyErr_Clear();
+    dtype = py::none();
+  }
+
+  py::object shape = py::reinterpret_steal<py::object>(
+      PyArrayFromIntVector(dims->data, dims->size));
+  if (!shape) {
+    throw pybind11::error_already_set();
+  }
+  PyArray_CLEARFLAGS(reinterpret_cast<PyArrayObject*>(shape.ptr()),
+                     NPY_ARRAY_WRITEABLE);
+
+  py::dict details;
+  details["dtype"] = dtype;
+  details["shape"] = shape;
+  details["tensor_data"] = tensor_data;
+  PyObject* proxy = PyDictProxy_New(details.ptr());
+  if (proxy == nullptr) {
+    throw pybind11::error_already_set();
+  }
+  return py::reinterpret_steal<py::object>(proxy);
+}
+
 // A DecodeState that forwards Setup and Decode to the `setup` and `decode`
-// methods of a Python Interpreter.DecodeState instance. Tensors are passed as
-// numpy arrays holding copies of the tensor data, so Python cannot keep a
-// reference into the arena. The array passed to `decode` as the output is
-// copied back into the output tensor after `decode` returns.
+// methods of a Python Interpreter.DecodeState instance. Each tensor is passed
+// as a read-only mapping (see NewTensorDetails) whose "tensor_data" is a numpy
+// array holding a copy of the tensor data, so Python cannot keep a reference
+// into the arena. The output array passed to `decode` is the only writable
+// one, and is copied back into the output tensor after `decode` returns.
 class PythonDecodeState : public DecodeState {
  public:
   // `instance` is borrowed: PythonDecodeRegistrations keeps it alive for the
@@ -297,12 +325,10 @@ class PythonDecodeState : public DecodeState {
   TfLiteStatus Setup(const TfLiteTensor& input, const TfLiteTensor& ancillary,
                      const TfLiteTensor& output) override {
     try {
-      // The output may not have memory yet, so `setup` gets a read-only
-      // array of zeros that carries only the output's shape and type.
-      py::object py_output = NewTensorArray(output.type, output.dims, nullptr,
-                                            output.bytes, false);
-      py::handle(instance_).attr("setup")(ToArray(input), ToArray(ancillary),
-                                          py_output);
+      // The output may not have memory yet, so its "tensor_data" is None.
+      py::handle(instance_).attr("setup")(
+          ToDetails(input), ToDetails(ancillary),
+          NewTensorDetails(output.type, output.dims, py::none()));
     } catch (pybind11::error_already_set& e) {
       e.restore();
       MicroPrintf("Python DecodeState.setup failed");
@@ -316,13 +342,14 @@ class PythonDecodeState : public DecodeState {
                       const TfLiteEvalTensor& output) override {
     try {
       const size_t output_bytes = EvalTensorBytes(&output);
-      py::object py_output = NewTensorArray(
+      py::object output_data = NewTensorArray(
           output.type, output.dims, output.data.data, output_bytes, true);
-      py::handle(instance_).attr("decode")(ToArray(input), ToArray(ancillary),
-                                           py_output);
+      py::handle(instance_).attr("decode")(
+          ToDetails(input), ToDetails(ancillary),
+          NewTensorDetails(output.type, output.dims, output_data));
 
       PyArrayObject* np_output =
-          reinterpret_cast<PyArrayObject*>(py_output.ptr());
+          reinterpret_cast<PyArrayObject*>(output_data.ptr());
       if (static_cast<size_t>(PyArray_NBYTES(np_output)) != output_bytes ||
           !PyArray_IS_C_CONTIGUOUS(np_output)) {
         PyErr_SetString(PyExc_RuntimeError,
@@ -340,14 +367,18 @@ class PythonDecodeState : public DecodeState {
   }
 
  private:
-  static py::object ToArray(const TfLiteTensor& tensor) {
-    return NewTensorArray(tensor.type, tensor.dims, tensor.data.data,
-                          tensor.bytes, false);
+  static py::object ToDetails(const TfLiteTensor& tensor) {
+    return NewTensorDetails(
+        tensor.type, tensor.dims,
+        NewTensorArray(tensor.type, tensor.dims, tensor.data.data, tensor.bytes,
+                       false));
   }
 
-  static py::object ToArray(const TfLiteEvalTensor& tensor) {
-    return NewTensorArray(tensor.type, tensor.dims, tensor.data.data,
-                          EvalTensorBytes(&tensor), false);
+  static py::object ToDetails(const TfLiteEvalTensor& tensor) {
+    return NewTensorDetails(
+        tensor.type, tensor.dims,
+        NewTensorArray(tensor.type, tensor.dims, tensor.data.data,
+                       EvalTensorBytes(&tensor), false));
   }
 
   PyObject* const instance_;

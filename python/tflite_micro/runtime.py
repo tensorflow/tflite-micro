@@ -108,10 +108,17 @@ class Interpreter(object):
     its Decode Common Metadata (DCM) type, an integer in the range
     [kDcmTypeCustomFirst, kDcmTypeCustomLast].
 
-    Each tensor is passed as a numpy array holding a copy of the tensor data,
-    with the tensor's shape and type. A tensor whose type numpy cannot
-    represent exactly (such as packed INT4) is passed as a 1-D uint8 array of
-    its raw bytes. Arrays passed as inputs are read-only.
+    Each tensor is passed as a read-only mapping (types.MappingProxyType)
+    with the same keys as the tensor details from `GetTensor`:
+      "dtype": The tensor's numpy type, or None if numpy has no such type.
+      "shape": A read-only numpy int32 array of the tensor's dimensions.
+      "tensor_data": A numpy array holding a copy of the tensor data, with the
+        tensor's shape and type. Read-only, except for the output tensor
+        passed to `decode`.
+
+    The input (encoded) and ancillary tensors are always uint8. If numpy
+    cannot represent the output tensor's type exactly (such as packed INT4),
+    its "tensor_data" is a 1-D uint8 array of the raw bytes.
 
     The Interpreter creates one instance, with no arguments, for each DECODE
     operator output of a registered type, and keeps it for its own lifetime.
@@ -137,13 +144,17 @@ class Interpreter(object):
 
     @classmethod
     def type(cls, ancillary):
-      """Returns the DCM decode type from the ancillary data tensor."""
-      return memoryview(ancillary).cast("B")[cls._kDcmDecodeTypeOffset]
+      """Returns the DCM decode type from the ancillary tensor mapping."""
+      return cls._dcm_byte(ancillary, cls._kDcmDecodeTypeOffset)
 
     @classmethod
     def version(cls, ancillary):
-      """Returns the DCM version from the ancillary data tensor."""
-      return memoryview(ancillary).cast("B")[cls._kDcmVersionOffset]
+      """Returns the DCM version from the ancillary tensor mapping."""
+      return cls._dcm_byte(ancillary, cls._kDcmVersionOffset)
+
+    @staticmethod
+    def _dcm_byte(ancillary, offset):
+      return int(ancillary["tensor_data"].flat[offset])
 
     @abc.abstractmethod
     def setup(self, input, ancillary, output):
@@ -152,10 +163,11 @@ class Interpreter(object):
       Called while the Interpreter allocates tensors.
 
       Args:
-        input: The encoded tensor.
-        ancillary: The ancillary data tensor, beginning with the DCM.
-        output: A read-only array of zeros with the shape and type of the
-          decoded tensor, whose memory may not yet be allocated.
+        input: The encoded tensor's mapping (uint8).
+        ancillary: The ancillary data tensor's mapping (uint8). Its data
+          begins with the DCM.
+        output: The decoded tensor's mapping. Its "tensor_data" is None,
+          because the tensor's memory may not yet be allocated.
 
       Raises an exception on error, which the Interpreter constructor raises.
       """
@@ -165,11 +177,12 @@ class Interpreter(object):
       """Decodes `input` into `output`, on every invocation.
 
       Args:
-        input: The encoded tensor.
-        ancillary: The ancillary data tensor, beginning with the DCM.
-        output: A writable array to fill in place with the decoded tensor.
-          Its contents are copied to the decoded tensor when `decode`
-          returns.
+        input: The encoded tensor's mapping (uint8).
+        ancillary: The ancillary data tensor's mapping (uint8). Its data
+          begins with the DCM.
+        output: The decoded tensor's mapping. Fill its "tensor_data" array in
+          place; the array's contents are copied to the decoded tensor when
+          `decode` returns.
 
       Raises an exception on error, which `invoke` raises.
       """

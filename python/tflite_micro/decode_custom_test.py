@@ -100,12 +100,16 @@ class ScaleDecodeState(_DecodeState):
   def setup(self, input, ancillary, output):
     self.setup_calls.append((input, ancillary, output))
     self.scale = np.frombuffer(
-      ancillary.tobytes(), dtype=_SCALE_DTYPE, count=1, offset=_SCALE_OFFSET
+      ancillary["tensor_data"].tobytes(),
+      dtype=_SCALE_DTYPE,
+      count=1,
+      offset=_SCALE_OFFSET,
     )[0]
 
   def decode(self, input, ancillary, output):
     self.decode_calls += 1
-    output[:] = input.astype(np.float32) * self.scale
+    encoded = input["tensor_data"].astype(np.float32)
+    output["tensor_data"][:] = encoded * self.scale
 
 
 class SetupError(Exception):
@@ -128,7 +132,12 @@ class DecodeRaises(ScaleDecodeState):
 
 class WritesToInput(ScaleDecodeState):
   def decode(self, input, ancillary, output):
-    input[0] = 0
+    input["tensor_data"][0] = 0
+
+
+class ReplacesOutput(ScaleDecodeState):
+  def decode(self, input, ancillary, output):
+    output["tensor_data"] = np.zeros(_SHAPE, dtype=np.float32)
 
 
 def _interpreter(registrations, model=None, alt_memory_size=0):
@@ -160,14 +169,19 @@ class DecodeCustomTest(unittest.TestCase):
     state = ScaleDecodeState.instances[0]
     self.assertEqual(len(state.setup_calls), 1)
     input, ancillary, output = state.setup_calls[0]
-    np.testing.assert_array_equal(input, _ENCODED)
-    self.assertEqual(ancillary.dtype, np.uint8)
-    self.assertEqual(ancillary.shape, (_DecodeState.kDcmSizeInBytes,))
+    self.assertIs(input["dtype"], np.uint8)
+    np.testing.assert_array_equal(input["shape"], _SHAPE)
+    np.testing.assert_array_equal(input["tensor_data"], _ENCODED)
+    self.assertIs(ancillary["dtype"], np.uint8)
+    np.testing.assert_array_equal(
+      ancillary["shape"], (_DecodeState.kDcmSizeInBytes,)
+    )
     self.assertEqual(_DecodeState.type(ancillary), _CUSTOM_TYPE)
     self.assertEqual(_DecodeState.version(ancillary), 1)
     self.assertEqual(state.scale, _SCALE)
-    self.assertEqual(output.dtype, np.float32)
-    self.assertEqual(output.shape, _SHAPE)
+    self.assertIs(output["dtype"], np.float32)
+    np.testing.assert_array_equal(output["shape"], _SHAPE)
+    self.assertIsNone(output["tensor_data"])
 
     self._check_invoke(interpreter)
     self.assertEqual(state.decode_calls, 2)
@@ -200,6 +214,23 @@ class DecodeCustomTest(unittest.TestCase):
     interpreter = _interpreter({_CUSTOM_TYPE: DecodeRaises})
     interpreter.set_input(np.zeros(_SHAPE, dtype=np.float32), 0)
     with self.assertRaisesRegex(DecodeError, "decode failed"):
+      interpreter.invoke()
+
+  def test_tensors_immutable(self):
+    _interpreter({_CUSTOM_TYPE: ScaleDecodeState})
+    input, ancillary, output = ScaleDecodeState.instances[0].setup_calls[0]
+    for tensor in (input, ancillary, output):
+      for key in ("dtype", "shape", "tensor_data"):
+        with self.subTest(key=key):
+          with self.assertRaises(TypeError):
+            tensor[key] = None
+      with self.assertRaises(ValueError):
+        tensor["shape"][0] = 0
+
+  def test_output_not_replaceable(self):
+    interpreter = _interpreter({_CUSTOM_TYPE: ReplacesOutput})
+    interpreter.set_input(np.zeros(_SHAPE, dtype=np.float32), 0)
+    with self.assertRaises(TypeError):
       interpreter.invoke()
 
   def test_inputs_read_only(self):
