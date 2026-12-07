@@ -14,6 +14,7 @@
 # ==============================================================================
 """Python package for TFLM Python Interpreter"""
 
+import abc
 import enum
 import os
 from tflite_micro.python.tflite_micro import _runtime
@@ -98,6 +99,81 @@ _ENUM_TRANSLATOR = {
 
 
 class Interpreter(object):
+  class DecodeState(abc.ABC):
+    """Abstract base class for a custom DECODE operator decompression method.
+
+    Mirrors tflite::micro::DecodeState (tensorflow/lite/micro/kernels/
+    decode_state.h). Subclass it, implement `setup` and `decode`, and pass the
+    subclass to the Interpreter through `decode_custom_registrations`, keyed by
+    its Decode Common Metadata (DCM) type, an integer in the range
+    [kDcmTypeCustomFirst, kDcmTypeCustomLast].
+
+    Each tensor is passed as a numpy array holding a copy of the tensor data,
+    with the tensor's shape and type. A tensor whose type numpy cannot
+    represent exactly (such as packed INT4) is passed as a 1-D uint8 array of
+    its raw bytes. Arrays passed as inputs are read-only.
+
+    The Interpreter creates one instance, with no arguments, for each DECODE
+    operator output of a registered type, and keeps it for its own lifetime.
+
+    The ancillary data tensor begins with the 16-byte DCM:
+      Byte 0: The decode type.
+      Byte 1: The DCM version (currently 1).
+      Bytes 2-3: Reserved; leave them zero.
+      Bytes 4-15: Defined by the decode type.
+    """
+
+    # Decode Common Metadata constants
+    kDcmTypeLUT = 0
+    kDcmTypeHuffman = 1
+    kDcmTypePrune = 2
+    kDcmTypeCustomFirst = 128
+    kDcmTypeCustomLast = 255
+
+    kDcmSizeInBytes = 16
+
+    _kDcmDecodeTypeOffset = 0
+    _kDcmVersionOffset = 1
+
+    @classmethod
+    def type(cls, ancillary):
+      """Returns the DCM decode type from the ancillary data tensor."""
+      return memoryview(ancillary).cast("B")[cls._kDcmDecodeTypeOffset]
+
+    @classmethod
+    def version(cls, ancillary):
+      """Returns the DCM version from the ancillary data tensor."""
+      return memoryview(ancillary).cast("B")[cls._kDcmVersionOffset]
+
+    @abc.abstractmethod
+    def setup(self, input, ancillary, output):
+      """Prepares to decode, once for each DECODE operator output.
+
+      Called while the Interpreter allocates tensors.
+
+      Args:
+        input: The encoded tensor.
+        ancillary: The ancillary data tensor, beginning with the DCM.
+        output: A read-only array of zeros with the shape and type of the
+          decoded tensor, whose memory may not yet be allocated.
+
+      Raises an exception on error, which the Interpreter constructor raises.
+      """
+
+    @abc.abstractmethod
+    def decode(self, input, ancillary, output):
+      """Decodes `input` into `output`, on every invocation.
+
+      Args:
+        input: The encoded tensor.
+        ancillary: The ancillary data tensor, beginning with the DCM.
+        output: A writable array to fill in place with the decoded tensor.
+          Its contents are copied to the decoded tensor when `decode`
+          returns.
+
+      Raises an exception on error, which `invoke` raises.
+      """
+
   def __init__(
     self,
     model_data,
@@ -105,6 +181,7 @@ class Interpreter(object):
     arena_size,
     intrepreter_config=InterpreterConfig.kAllocationRecording,
     alt_decompression_memory_size=0,
+    decode_custom_registrations=None,
   ):
     if model_data is None:
       raise ValueError("Model must not be None")
@@ -113,6 +190,35 @@ class Interpreter(object):
       isinstance(s, str) for s in custom_op_registerers
     ):
       raise ValueError("Custom ops registerers must be a list of strings")
+
+    if decode_custom_registrations is None:
+      decode_custom_registrations = {}
+    if not isinstance(decode_custom_registrations, dict):
+      raise ValueError("Decode custom registrations must be a dict")
+    for dcm_type, state_class in decode_custom_registrations.items():
+      if (
+        not isinstance(dcm_type, int)
+        or isinstance(dcm_type, bool)
+        or not (
+          Interpreter.DecodeState.kDcmTypeCustomFirst
+          <= dcm_type
+          <= Interpreter.DecodeState.kDcmTypeCustomLast
+        )
+      ):
+        raise ValueError(
+          "Decode custom registration keys must be integers between"
+          f" {Interpreter.DecodeState.kDcmTypeCustomFirst} and"
+          f" {Interpreter.DecodeState.kDcmTypeCustomLast}, inclusive:"
+          f" {dcm_type!r}"
+        )
+      if not isinstance(state_class, type) or not issubclass(
+        state_class, Interpreter.DecodeState
+      ):
+        raise ValueError(
+          "Decode custom registration values must be subclasses of"
+          f" Interpreter.DecodeState: {state_class!r}"
+        )
+    self._decode_custom_registrations = dict(decode_custom_registrations)
 
     # This is a heuristic to ensure that the arena is sufficiently sized.
     if arena_size is None:
@@ -127,6 +233,7 @@ class Interpreter(object):
       num_resource_variables,
       _ENUM_TRANSLATOR[intrepreter_config],
       alt_decompression_memory_size,
+      self._decode_custom_registrations,
     )
 
   @classmethod
@@ -137,6 +244,7 @@ class Interpreter(object):
     arena_size=None,
     intrepreter_config=InterpreterConfig.kAllocationRecording,
     alt_decompression_memory_size=0,
+    decode_custom_registrations=None,
   ):
     """Instantiates a TFLM interpreter from a model .tflite filepath.
 
@@ -149,6 +257,10 @@ class Interpreter(object):
       alt_decompression_memory_size: Size in bytes of alternate decompression
         memory. If non-zero, DECODE operators will use this memory instead of
         the main arena for decompressed tensor outputs.
+      decode_custom_registrations: Dict mapping a custom DCM type (an integer
+        between Interpreter.DecodeState.kDcmTypeCustomFirst and
+        Interpreter.DecodeState.kDcmTypeCustomLast, inclusive) to a subclass
+        of Interpreter.DecodeState that decodes tensors of that type.
 
     Returns:
       An Interpreter instance
@@ -168,6 +280,7 @@ class Interpreter(object):
       arena_size,
       intrepreter_config,
       alt_decompression_memory_size,
+      decode_custom_registrations,
     )
 
   @classmethod
@@ -178,6 +291,7 @@ class Interpreter(object):
     arena_size=None,
     intrepreter_config=InterpreterConfig.kAllocationRecording,
     alt_decompression_memory_size=0,
+    decode_custom_registrations=None,
   ):
     """Instantiates a TFLM interpreter from a model in byte array.
 
@@ -190,6 +304,10 @@ class Interpreter(object):
       alt_decompression_memory_size: Size in bytes of alternate decompression
         memory. If non-zero, DECODE operators will use this memory instead of
         the main arena for decompressed tensor outputs.
+      decode_custom_registrations: Dict mapping a custom DCM type (an integer
+        between Interpreter.DecodeState.kDcmTypeCustomFirst and
+        Interpreter.DecodeState.kDcmTypeCustomLast, inclusive) to a subclass
+        of Interpreter.DecodeState that decodes tensors of that type.
 
     Returns:
       An Interpreter instance
@@ -204,6 +322,7 @@ class Interpreter(object):
       arena_size,
       intrepreter_config,
       alt_decompression_memory_size,
+      decode_custom_registrations,
     )
 
   def print_allocations(self):

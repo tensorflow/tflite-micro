@@ -15,7 +15,12 @@ limitations under the License.
 
 #include "python/tflite_micro/interpreter_wrapper.h"
 
+#include <algorithm>
 #include <cstddef>
+#include <cstring>
+#include <memory>
+#include <new>
+#include <vector>
 
 #include "tensorflow/lite/micro/micro_allocator.h"
 #include "tensorflow/lite/micro/micro_utils.h"
@@ -34,7 +39,9 @@ limitations under the License.
 #include "python/tflite_micro/python_ops_resolver.h"
 #include "python/tflite_micro/python_utils.h"
 #include "python/tflite_micro/shared_library.h"
+#include "tensorflow/lite/micro/kernels/decode_state.h"
 #include "tensorflow/lite/micro/micro_common.h"
+#include "tensorflow/lite/micro/micro_context.h"
 #include "tensorflow/lite/micro/micro_interpreter.h"
 #include "tensorflow/lite/micro/recording_micro_allocator.h"
 
@@ -221,7 +228,221 @@ PyObject* GetEvalTensorDetails(const TfLiteEvalTensor* eval_tensor) {
   return result;
 }
 
+// Throws the pending Python exception if there is one, otherwise a
+// RuntimeError with `error_message`. Lets an exception raised by a Python
+// DecodeState reach the caller unchanged.
+[[noreturn]] void ThrowPendingOrRuntimeError(const char* error_message) {
+  if (PyErr_Occurred()) {
+    throw pybind11::error_already_set();
+  }
+  ThrowRuntimeError(error_message);
+}
+
+// Returns a new numpy array holding a copy of the `bytes` bytes at `data`, or
+// zeros if `data` is null. The array has the tensor's shape and numpy type
+// when they describe exactly `bytes` bytes; otherwise (packed sub-byte types,
+// types numpy lacks) it is a 1-D uint8 array of the raw bytes.
+py::object NewTensorArray(TfLiteType type, const TfLiteIntArray* dims,
+                          const void* data, size_t bytes, bool writeable) {
+  PyObject* array = nullptr;
+  const int py_type = TfLiteTypeToPyArrayType(type);
+  if (dims != nullptr && py_type != NPY_NOTYPE && py_type != NPY_USERDEF &&
+      py_type != NPY_OBJECT && py_type != NPY_STRING) {
+    std::vector<npy_intp> shape(dims->data, dims->data + dims->size);
+    array = PyArray_ZEROS(shape.size(), shape.data(), py_type, 0);
+    if (array == nullptr) {
+      throw pybind11::error_already_set();
+    }
+    if (static_cast<size_t>(
+            PyArray_NBYTES(reinterpret_cast<PyArrayObject*>(array))) != bytes) {
+      Py_DECREF(array);
+      array = nullptr;
+    }
+  }
+  if (array == nullptr) {
+    npy_intp size = static_cast<npy_intp>(bytes);
+    array = PyArray_ZEROS(1, &size, NPY_UINT8, 0);
+    if (array == nullptr) {
+      throw pybind11::error_already_set();
+    }
+  }
+
+  PyArrayObject* np_array = reinterpret_cast<PyArrayObject*>(array);
+  if (data != nullptr && bytes > 0) {
+    std::memcpy(PyArray_DATA(np_array), data, bytes);
+  }
+  if (!writeable) {
+    PyArray_CLEARFLAGS(np_array, NPY_ARRAY_WRITEABLE);
+  }
+  return py::reinterpret_steal<py::object>(array);
+}
+
+// A DecodeState that forwards Setup and Decode to the `setup` and `decode`
+// methods of a Python Interpreter.DecodeState instance. Tensors are passed as
+// numpy arrays holding copies of the tensor data, so Python cannot keep a
+// reference into the arena. The array passed to `decode` as the output is
+// copied back into the output tensor after `decode` returns.
+class PythonDecodeState : public DecodeState {
+ public:
+  // `instance` is borrowed: PythonDecodeRegistrations keeps it alive for the
+  // life of the interpreter.
+  PythonDecodeState(const TfLiteContext* context,
+                    MicroProfilerInterface* profiler, PyObject* instance)
+      : DecodeState(context, profiler), instance_(instance) {}
+
+  TfLiteStatus Setup(const TfLiteTensor& input, const TfLiteTensor& ancillary,
+                     const TfLiteTensor& output) override {
+    try {
+      // The output may not have memory yet, so `setup` gets a read-only
+      // array of zeros that carries only the output's shape and type.
+      py::object py_output = NewTensorArray(output.type, output.dims, nullptr,
+                                            output.bytes, false);
+      CallMethod("setup", ToArray(input), ToArray(ancillary), py_output);
+    } catch (pybind11::error_already_set& e) {
+      e.restore();
+      MicroPrintf("Python DecodeState.setup failed");
+      return kTfLiteError;
+    }
+    return kTfLiteOk;
+  }
+
+  TfLiteStatus Decode(const TfLiteEvalTensor& input,
+                      const TfLiteEvalTensor& ancillary,
+                      const TfLiteEvalTensor& output) override {
+    try {
+      const size_t output_bytes = EvalTensorBytes(&output);
+      py::object py_output = NewTensorArray(
+          output.type, output.dims, output.data.data, output_bytes, true);
+      CallMethod("decode", ToArray(input), ToArray(ancillary), py_output);
+
+      PyArrayObject* np_output =
+          reinterpret_cast<PyArrayObject*>(py_output.ptr());
+      if (static_cast<size_t>(PyArray_NBYTES(np_output)) != output_bytes ||
+          !PyArray_IS_C_CONTIGUOUS(np_output)) {
+        PyErr_SetString(PyExc_RuntimeError,
+                        "DecodeState.decode changed the size or layout of "
+                        "the output array");
+        throw pybind11::error_already_set();
+      }
+      std::memcpy(output.data.data, PyArray_DATA(np_output), output_bytes);
+    } catch (pybind11::error_already_set& e) {
+      e.restore();
+      MicroPrintf("Python DecodeState.decode failed");
+      return kTfLiteError;
+    }
+    return kTfLiteOk;
+  }
+
+ private:
+  static py::object ToArray(const TfLiteTensor& tensor) {
+    return NewTensorArray(tensor.type, tensor.dims, tensor.data.data,
+                          tensor.bytes, false);
+  }
+
+  static py::object ToArray(const TfLiteEvalTensor& tensor) {
+    return NewTensorArray(tensor.type, tensor.dims, tensor.data.data,
+                          EvalTensorBytes(&tensor), false);
+  }
+
+  void CallMethod(const char* name, const py::object& input,
+                  const py::object& ancillary, const py::object& output) {
+    py::handle(instance_).attr(name)(input, ancillary, output);
+  }
+
+  PyObject* const instance_;
+
+  TF_LITE_REMOVE_VIRTUAL_DELETE
+};
+
 }  // namespace
+
+// The DECODE operator custom registrations of one InterpreterWrapper, each
+// backed by a Python Interpreter.DecodeState subclass. Owns the registration
+// array given to the MicroInterpreter and the Python DecodeState instances it
+// creates, so it must outlive the MicroInterpreter.
+class PythonDecodeRegistrations {
+ public:
+  // `registrations` is a dict mapping each custom DCM type to a Python
+  // Interpreter.DecodeState subclass, as validated by runtime.py.
+  explicit PythonDecodeRegistrations(PyObject* registrations) {
+    py::dict dict = py::reinterpret_borrow<py::dict>(registrations);
+    for (auto item : dict) {
+      registrations_.push_back({CreateState, item.first.cast<uint8_t>()});
+      classes_.push_back(py::reinterpret_borrow<py::object>(item.second));
+    }
+    Instances().push_back(this);
+  }
+
+  ~PythonDecodeRegistrations() {
+    auto& instances = Instances();
+    instances.erase(std::remove(instances.begin(), instances.end(), this),
+                    instances.end());
+  }
+
+  PythonDecodeRegistrations(const PythonDecodeRegistrations&) = delete;
+  PythonDecodeRegistrations& operator=(const PythonDecodeRegistrations&) =
+      delete;
+
+  const MicroContext::CustomDecodeRegistration* data() const {
+    return registrations_.data();
+  }
+  size_t size() const { return registrations_.size(); }
+
+ private:
+  // The CustomDecodeRegistration create_state function. It has no user data
+  // argument, so the PythonDecodeRegistrations and the Python class are
+  // found from the address of `registration` within the registration array.
+  static DecodeState* CreateState(
+      const MicroContext::CustomDecodeRegistration& registration,
+      const TfLiteContext& context, MicroProfilerInterface* profiler) {
+    for (PythonDecodeRegistrations* owner : Instances()) {
+      const MicroContext::CustomDecodeRegistration* begin = owner->data();
+      if (&registration >= begin && &registration < begin + owner->size()) {
+        return owner->CreateStateAt(&registration - begin, context, profiler);
+      }
+    }
+    MicroPrintf("Unknown custom decode registration for type %u",
+                registration.type);
+    return nullptr;
+  }
+
+  DecodeState* CreateStateAt(size_t index, const TfLiteContext& context,
+                             MicroProfilerInterface* profiler) {
+    py::object instance;
+    try {
+      instance = classes_[index]();
+    } catch (pybind11::error_already_set& e) {
+      e.restore();
+      MicroPrintf("Failed to create Python DecodeState for type %u",
+                  registrations_[index].type);
+      return nullptr;
+    }
+
+    void* buffer = GetMicroContext(&context)->AllocatePersistentBuffer(
+        sizeof(PythonDecodeState));
+    if (buffer == nullptr) {
+      return nullptr;
+    }
+    DecodeState* state =
+        new (buffer) PythonDecodeState(&context, profiler, instance.ptr());
+    instances_.push_back(std::move(instance));
+    return state;
+  }
+
+  // Every live PythonDecodeRegistrations. Accessed only with the GIL held.
+  static std::vector<PythonDecodeRegistrations*>& Instances() {
+    static auto* instances = new std::vector<PythonDecodeRegistrations*>;
+    return *instances;
+  }
+
+  std::vector<MicroContext::CustomDecodeRegistration> registrations_;
+  // The Python class for each element of `registrations_`.
+  std::vector<py::object> classes_;
+  // The Python DecodeState instances created, kept alive for the life of the
+  // MicroInterpreter, whose PythonDecodeState objects hold borrowed
+  // references to them.
+  std::vector<py::object> instances_;
+};
 
 InterpreterWrapper::~InterpreterWrapper() {
   // We don't use a unique_ptr for the interpreter because we need to call its
@@ -239,7 +460,7 @@ InterpreterWrapper::~InterpreterWrapper() {
 InterpreterWrapper::InterpreterWrapper(
     PyObject* model_data, const std::vector<std::string>& registerers_by_name,
     size_t arena_size, int num_resource_variables, InterpreterConfig config,
-    size_t alt_decompression_memory_size)
+    size_t alt_decompression_memory_size, PyObject* decode_custom_registrations)
     : memory_arena_(new uint8_t[arena_size]),
       alt_decompression_memory_(alt_decompression_memory_size > 0
                                     ? new uint8_t[alt_decompression_memory_size]
@@ -247,6 +468,12 @@ InterpreterWrapper::InterpreterWrapper(
       alt_decompression_region_{alt_decompression_memory_.get(),
                                 alt_decompression_memory_size} {
   interpreter_ = nullptr;
+
+  // This must be called before using any PyArray_* APIs. It essentially sets
+  // up the lookup table that maps PyArray_* macros to the correct APIs.
+  // AllocateTensors() below can call Python DecodeState objects, which use
+  // them.
+  ImportNumpy();
 
   // `model_data` is used as a raw pointer beyond the scope of this
   // constructor, so we need to increment the reference count so that Python
@@ -310,14 +537,21 @@ InterpreterWrapper::InterpreterWrapper(
     }
   }
 
-  TfLiteStatus status = interpreter_->AllocateTensors();
-  if (status != kTfLiteOk) {
-    ThrowRuntimeError("TFLM failed to allocate tensors");
+  if (decode_custom_registrations != nullptr &&
+      PyDict_Size(decode_custom_registrations) > 0) {
+    decode_registrations_ = std::make_unique<PythonDecodeRegistrations>(
+        decode_custom_registrations);
+    TfLiteStatus status = interpreter_->SetCustomDecodeRegistrations(
+        decode_registrations_->data(), decode_registrations_->size());
+    if (status != kTfLiteOk) {
+      ThrowRuntimeError("TFLM failed to set custom decode registrations");
+    }
   }
 
-  // This must be called before using any PyArray_* APIs. It essentially sets
-  // up the lookup table that maps PyArray_* macros to the correct APIs.
-  ImportNumpy();
+  TfLiteStatus status = interpreter_->AllocateTensors();
+  if (status != kTfLiteOk) {
+    ThrowPendingOrRuntimeError("TFLM failed to allocate tensors");
+  }
 }
 
 void InterpreterWrapper::PrintAllocations() {
@@ -331,7 +565,7 @@ void InterpreterWrapper::PrintAllocations() {
 int InterpreterWrapper::Invoke() {
   TfLiteStatus status = interpreter_->Invoke();
   if (status == kTfLiteError) {
-    ThrowRuntimeError("Interpreter invocation failed.");
+    ThrowPendingOrRuntimeError("Interpreter invocation failed.");
   }
   return status;
 }
