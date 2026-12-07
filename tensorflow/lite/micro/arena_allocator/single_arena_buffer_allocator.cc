@@ -195,6 +195,18 @@ void SingleArenaBufferAllocator::UpdatePeakUsage() {
       std::max(peak_bytes_, non_persistent + GetPersistentUsedBytes());
 }
 
+size_t SingleArenaBufferAllocator::GetPeakUsedBytes(size_t /*persistent_bytes*/,
+                                                    size_t alignment) const {
+  if (alignment <= 1 || tail_ == buffer_tail_) return peak_bytes_;
+
+  // Moving the original end up to the next aligned address cannot move any
+  // tail allocation down. Include that gap before rounding the combined
+  // peak so replaying with an aligned end still leaves room for the head.
+  const size_t remainder =
+      reinterpret_cast<std::uintptr_t>(buffer_tail_) % alignment;
+  return peak_bytes_ + (remainder == 0 ? 0 : alignment - remainder);
+}
+
 size_t SingleArenaBufferAllocator::GetUsedBytes() const {
   return GetPersistentUsedBytes() + GetNonPersistentUsedBytes();
 }

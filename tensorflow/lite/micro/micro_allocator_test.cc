@@ -345,14 +345,43 @@ TEST(MicroAllocatorTest, TestMockModelAllocation) {
                                                        /*num_subgraphs=*/1);
 }
 
+TEST(MicroAllocatorTest, ReplayWithUnalignedArenaEnd) {
+  // Keep the allocator outside the buffer to exercise the tail layout directly.
+  class TestAllocator : public tflite::MicroAllocator {
+   public:
+    explicit TestAllocator(tflite::SingleArenaBufferAllocator* arena)
+        : MicroAllocator(arena, nullptr) {}
+  };
+
+  alignas(16) uint8_t arena[48];
+  tflite::SingleArenaBufferAllocator original(arena, 40);
+  TestAllocator allocator(&original);
+  ASSERT_EQ(kTfLiteOk, original.ReserveNonPersistentOverlayMemory(8, 1));
+  ASSERT_EQ(arena + 32, original.AllocatePersistentBuffer(8, 8));
+  ASSERT_EQ(arena + 16, original.AllocatePersistentBuffer(16, 16));
+  EXPECT_EQ(32u, allocator.used_bytes());
+  EXPECT_EQ(32u, original.GetPeakUsedBytes(allocator.persistent_used_bytes()));
+
+  // With a 32-byte arena the second tail allocation would overlap the head.
+  const size_t required = allocator.required_bytes();
+  EXPECT_EQ(48u, required);
+  ASSERT_LE(required, sizeof(arena));
+  tflite::SingleArenaBufferAllocator replay(arena, required);
+  ASSERT_EQ(kTfLiteOk, replay.ReserveNonPersistentOverlayMemory(8, 1));
+  ASSERT_NE(nullptr, replay.AllocatePersistentBuffer(8, 8));
+  EXPECT_NE(nullptr, replay.AllocatePersistentBuffer(16, 16));
+}
+
 TEST(MicroAllocatorTest, ReuseSeparateArenaPeaks) {
   constexpr size_t alignment = tflite::MicroArenaBufferAlignment();
   alignas(alignment) uint8_t persistent[1024];
   alignas(alignment) uint8_t non_persistent[1024];
   const auto* model = tflite::testing::GetSimpleMockModel();
   tflite::ScratchBufferHandle* handles = nullptr;
+  // The split allocator aligns the persistent end before allocating.
   auto* allocator = tflite::MicroAllocator::Create(
-      persistent, sizeof(persistent), non_persistent, sizeof(non_persistent));
+      persistent, sizeof(persistent) - 1, non_persistent,
+      sizeof(non_persistent) - 1);
   auto* allocations = allocator->StartModelAllocation(model);
   ASSERT_NE(nullptr, allocations);
   ASSERT_EQ(kTfLiteOk,

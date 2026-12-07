@@ -259,8 +259,9 @@ class MicroAllocator {
   size_t non_persistent_used_bytes() const;
   size_t peak_non_persistent_used_bytes() const;
 
-  // Peak space required, rounded up to the arena alignment. For separate
-  // arenas, this includes the capacity required by each arena. Custom
+  // Space for an aligned arena, including possible extra tail padding when
+  // the original end was unaligned. Separate arenas are rounded independently.
+  // Allocation alignments must divide the arena alignment for replay. Custom
   // allocators that reuse memory must implement peak tracking. Custom planners
   // should report their scratch requirement to avoid counting unused space.
   size_t required_bytes() const;

@@ -784,9 +784,9 @@ size_t MicroAllocator::required_bytes() const {
   // arena tracks the combined peak directly and ignores this argument.
   const size_t persistent_size =
       AlignSizeUp(persistent_used_bytes(), alignment);
-  return AlignSizeUp(
-      non_persistent_buffer_allocator_->GetPeakUsedBytes(persistent_size),
-      alignment);
+  const size_t peak = non_persistent_buffer_allocator_->GetPeakUsedBytes(
+      persistent_size, alignment);
+  return AlignSizeUp(peak, alignment);
 }
 
 TfLiteStatus MicroAllocator::AllocateNodeAndRegistrations(
