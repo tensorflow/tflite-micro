@@ -130,104 +130,6 @@ bool CheckTensor(const TfLiteTensor* tensor) {
   return true;
 }
 
-PyObject* GetTensorSize(const TfLiteTensor* tensor) {
-  PyObject* np_array =
-      PyArrayFromIntVector(tensor->dims->data, tensor->dims->size);
-
-  return PyArray_Return(reinterpret_cast<PyArrayObject*>(np_array));
-}
-
-PyObject* GetTensorType(const TfLiteTensor* tensor) {
-  int code = TfLiteTypeToPyArrayType(tensor->type);
-  return PyArray_TypeObjectFromType(code);
-}
-
-// Create a python dictionary object that contains the general (can be
-// channel-wise quantized) affiene quantization information about the tensor.
-PyObject* GetTensorQuantizationParameters(const TfLiteTensor* tensor) {
-  const TfLiteQuantization quantization = tensor->quantization;
-  float* scales_data = nullptr;
-  int32_t* zero_points_data = nullptr;
-  int32_t scales_size = 0;
-  int32_t zero_points_size = 0;
-  int32_t quantized_dimension = 0;
-  if (quantization.type == kTfLiteAffineQuantization) {
-    const TfLiteAffineQuantization* q_params =
-        reinterpret_cast<const TfLiteAffineQuantization*>(quantization.params);
-    if (q_params->scale) {
-      scales_data = q_params->scale->data;
-      scales_size = q_params->scale->size;
-    }
-    if (q_params->zero_point) {
-      zero_points_data = q_params->zero_point->data;
-      zero_points_size = q_params->zero_point->size;
-    }
-    quantized_dimension = q_params->quantized_dimension;
-  }
-  PyObject* scales_array = PyArrayFromFloatVector(scales_data, scales_size);
-  PyObject* zero_points_array =
-      PyArrayFromIntVector(zero_points_data, zero_points_size);
-
-  PyObject* result = PyDict_New();
-  PyDict_SetItemString(result, "scales", scales_array);
-  PyDict_SetItemString(result, "zero_points", zero_points_array);
-  PyDict_SetItemString(result, "quantized_dimension",
-                       PyLong_FromLong(quantized_dimension));
-  return result;
-}
-
-PyObject* GetTensorDetails(const TfLiteTensor* tensor) {
-  if (!CheckTensor(tensor)) {
-    return nullptr;
-  }
-
-  PyObject* tensor_type = GetTensorType(tensor);
-  PyObject* tensor_size = GetTensorSize(tensor);
-  PyObject* tensor_quantization_parameters =
-      GetTensorQuantizationParameters(tensor);
-
-  PyObject* result = PyDict_New();
-  PyDict_SetItemString(result, "dtype", tensor_type);
-  PyDict_SetItemString(result, "shape", tensor_size);
-  PyDict_SetItemString(result, "quantization_parameters",
-                       tensor_quantization_parameters);
-
-  return result;
-}
-
-PyObject* GetEvalTensorDetails(const TfLiteEvalTensor* eval_tensor) {
-  PyObject* tensor_type =
-      PyArray_TypeObjectFromType(TfLiteTypeToPyArrayType(eval_tensor->type));
-  PyObject* np_size_array =
-      PyArrayFromIntVector(eval_tensor->dims->data, eval_tensor->dims->size);
-  PyObject* tensor_size =
-      PyArray_Return(reinterpret_cast<PyArrayObject*>(np_size_array));
-
-  size_t eval_tensor_bytes = tflite::EvalTensorBytes(eval_tensor);
-  void* data = malloc(eval_tensor_bytes);
-  memcpy(data, eval_tensor->data.data, eval_tensor_bytes);
-
-  std::vector<npy_intp> dims(eval_tensor->dims->data,
-                             eval_tensor->dims->data + eval_tensor->dims->size);
-  int py_type_num = TfLiteTypeToPyArrayType(eval_tensor->type);
-  PyObject* np_array =
-      PyArray_SimpleNewFromData(dims.size(), dims.data(), py_type_num, data);
-
-  // Transfer ownership to Python so that there's Python will take care of
-  // releasing this buffer
-  PyArray_ENABLEFLAGS(reinterpret_cast<PyArrayObject*>(np_array),
-                      NPY_ARRAY_OWNDATA);
-
-  PyObject* result = PyDict_New();
-  PyDict_SetItemString(result, "dtype", tensor_type);
-  PyDict_SetItemString(result, "shape", tensor_size);
-  PyDict_SetItemString(
-      result, "tensor_data",
-      PyArray_Return(reinterpret_cast<PyArrayObject*>(np_array)));
-
-  return result;
-}
-
 // Throws the pending Python exception if there is one, otherwise a
 // RuntimeError with `error_message`. Lets an exception raised by a Python
 // DecodeState reach the caller unchanged.
@@ -275,45 +177,129 @@ py::object NewTensorArray(TfLiteType type, const TfLiteIntArray* dims,
   return py::reinterpret_steal<py::object>(array);
 }
 
-// Returns a read-only mapping describing a tensor, with the keys of
-// GetEvalTensorDetails:
-//   "dtype": the tensor's numpy type, or None if numpy has no such type.
-//   "shape": a read-only numpy int32 array of the tensor's dimensions.
-//   "tensor_data": `tensor_data`.
-py::object NewTensorDetails(TfLiteType type, const TfLiteIntArray* dims,
-                            py::object tensor_data) {
-  py::object dtype = py::reinterpret_steal<py::object>(
-      PyArray_TypeObjectFromType(TfLiteTypeToPyArrayType(type)));
-  if (!dtype) {
+// Reference counting for the tensor details below:
+// The Python C API functions that create objects (PyArray_*, PyLong_*,
+// PyDict_New, ...) return a new reference, which the caller must release.
+// PyDict_SetItemString does not take over the reference to the value it is
+// given; the dict adds its own. So storing a newly created object in a dict
+// with PyDict_SetItemString, and not releasing it afterwards, leaks a reference
+// and the object can never be freed. To avoid such leaks, the details are
+// built as pybind11 objects: StealOrThrow and py::reinterpret_steal take over
+// each new reference, py::dict assignment adds the dict's own reference, and
+// the pybind11 object releases its reference when it goes out of scope.
+
+// Takes over the new reference `obj` as a py::object, or throws the pending
+// Python exception if `obj` is null.
+py::object StealOrThrow(PyObject* obj) {
+  if (obj == nullptr) {
+    throw pybind11::error_already_set();
+  }
+  return py::reinterpret_steal<py::object>(obj);
+}
+
+// Returns the numpy type object for `type`, or None if numpy has no such type.
+py::object NumpyType(TfLiteType type) {
+  PyObject* dtype = PyArray_TypeObjectFromType(TfLiteTypeToPyArrayType(type));
+  if (dtype == nullptr) {
     PyErr_Clear();
-    dtype = py::none();
+    return py::none();
   }
+  // PyArray_TypeObjectFromType returns a new reference.
+  return py::reinterpret_steal<py::object>(dtype);
+}
 
-  py::object shape = py::reinterpret_steal<py::object>(
-      PyArrayFromIntVector(dims->data, dims->size));
-  if (!shape) {
-    throw pybind11::error_already_set();
-  }
-  PyArray_CLEARFLAGS(reinterpret_cast<PyArrayObject*>(shape.ptr()),
-                     NPY_ARRAY_WRITEABLE);
-
+// Returns a dict describing a tensor, with the keys:
+//   "dtype": the tensor's numpy type, or None if numpy has no such type.
+//   "shape": a numpy int32 array of the tensor's dimensions.
+//   "tensor_data": `tensor_data`.
+py::dict NewTensorDetailsDict(TfLiteType type, const TfLiteIntArray* dims,
+                              py::object tensor_data) {
   py::dict details;
-  details["dtype"] = dtype;
-  details["shape"] = shape;
+  details["dtype"] = NumpyType(type);
+  details["shape"] = StealOrThrow(PyArrayFromIntVector(dims->data, dims->size));
   details["tensor_data"] = tensor_data;
-  PyObject* proxy = PyDictProxy_New(details.ptr());
-  if (proxy == nullptr) {
-    throw pybind11::error_already_set();
+  return details;
+}
+
+// Returns a read-only mapping of the NewTensorDetailsDict keys, whose "shape"
+// array is also read-only.
+py::object NewReadOnlyTensorDetails(TfLiteType type, const TfLiteIntArray* dims,
+                                    py::object tensor_data) {
+  py::dict details = NewTensorDetailsDict(type, dims, tensor_data);
+  PyArray_CLEARFLAGS(reinterpret_cast<PyArrayObject*>(details["shape"].ptr()),
+                     NPY_ARRAY_WRITEABLE);
+  // The proxy holds its own reference to `details`, which keeps the dict alive
+  // after `details` releases its reference here.
+  return StealOrThrow(PyDictProxy_New(details.ptr()));
+}
+
+// Create a python dictionary object that contains the general (can be
+// channel-wise quantized) affine quantization information about the tensor.
+py::dict GetTensorQuantizationParameters(const TfLiteTensor* tensor) {
+  const TfLiteQuantization quantization = tensor->quantization;
+  float* scales_data = nullptr;
+  int32_t* zero_points_data = nullptr;
+  int32_t scales_size = 0;
+  int32_t zero_points_size = 0;
+  int32_t quantized_dimension = 0;
+  if (quantization.type == kTfLiteAffineQuantization) {
+    const TfLiteAffineQuantization* q_params =
+        reinterpret_cast<const TfLiteAffineQuantization*>(quantization.params);
+    if (q_params->scale) {
+      scales_data = q_params->scale->data;
+      scales_size = q_params->scale->size;
+    }
+    if (q_params->zero_point) {
+      zero_points_data = q_params->zero_point->data;
+      zero_points_size = q_params->zero_point->size;
+    }
+    quantized_dimension = q_params->quantized_dimension;
   }
-  return py::reinterpret_steal<py::object>(proxy);
+
+  py::dict result;
+  result["scales"] =
+      StealOrThrow(PyArrayFromFloatVector(scales_data, scales_size));
+  result["zero_points"] =
+      StealOrThrow(PyArrayFromIntVector(zero_points_data, zero_points_size));
+  result["quantized_dimension"] = py::int_(quantized_dimension);
+  return result;
+}
+
+PyObject* GetTensorDetails(const TfLiteTensor* tensor) {
+  if (!CheckTensor(tensor)) {
+    return nullptr;
+  }
+
+  py::dict result;
+  result["dtype"] = NumpyType(tensor->type);
+  result["shape"] = StealOrThrow(
+      PyArrayFromIntVector(tensor->dims->data, tensor->dims->size));
+  result["quantization_parameters"] = GetTensorQuantizationParameters(tensor);
+  // Hand the dict's reference to the caller.
+  return result.release().ptr();
+}
+
+PyObject* GetEvalTensorDetails(const TfLiteEvalTensor* eval_tensor) {
+  py::object tensor_data = NewTensorArray(eval_tensor->type, eval_tensor->dims,
+                                          eval_tensor->data.data,
+                                          EvalTensorBytes(eval_tensor), true);
+  // As before, a scalar tensor's data is returned as a numpy scalar:
+  // PyArray_Return converts the 0-d array and steals its reference.
+  tensor_data = StealOrThrow(PyArray_Return(
+      reinterpret_cast<PyArrayObject*>(tensor_data.release().ptr())));
+  // Hand the dict's reference to the caller.
+  return NewTensorDetailsDict(eval_tensor->type, eval_tensor->dims, tensor_data)
+      .release()
+      .ptr();
 }
 
 // A DecodeState that forwards Setup and Decode to the `setup` and `decode`
 // methods of a Python Interpreter.DecodeState instance. Each tensor is passed
-// as a read-only mapping (see NewTensorDetails) whose "tensor_data" is a numpy
-// array holding a copy of the tensor data, so Python cannot keep a reference
-// into the arena. The output array passed to `decode` is the only writable
-// one, and is copied back into the output tensor after `decode` returns.
+// as a read-only mapping (see NewReadOnlyTensorDetails) whose "tensor_data" is
+// a numpy array holding a copy of the tensor data, so Python cannot keep a
+// reference into the arena. The output array passed to `decode` is the only
+// writable one, and is copied back into the output tensor after `decode`
+// returns.
 class PythonDecodeState : public DecodeState {
  public:
   // `instance` is borrowed: PythonDecodeRegistrations keeps it alive for the
@@ -328,7 +314,7 @@ class PythonDecodeState : public DecodeState {
       // The output may not have memory yet, so its "tensor_data" is None.
       py::handle(instance_).attr("setup")(
           ToDetails(input), ToDetails(ancillary),
-          NewTensorDetails(output.type, output.dims, py::none()));
+          NewReadOnlyTensorDetails(output.type, output.dims, py::none()));
     } catch (pybind11::error_already_set& e) {
       e.restore();
       MicroPrintf("Python DecodeState.setup failed");
@@ -346,7 +332,7 @@ class PythonDecodeState : public DecodeState {
           output.type, output.dims, output.data.data, output_bytes, true);
       py::handle(instance_).attr("decode")(
           ToDetails(input), ToDetails(ancillary),
-          NewTensorDetails(output.type, output.dims, output_data));
+          NewReadOnlyTensorDetails(output.type, output.dims, output_data));
 
       PyArrayObject* np_output =
           reinterpret_cast<PyArrayObject*>(output_data.ptr());
@@ -368,14 +354,14 @@ class PythonDecodeState : public DecodeState {
 
  private:
   static py::object ToDetails(const TfLiteTensor& tensor) {
-    return NewTensorDetails(
+    return NewReadOnlyTensorDetails(
         tensor.type, tensor.dims,
         NewTensorArray(tensor.type, tensor.dims, tensor.data.data, tensor.bytes,
                        false));
   }
 
   static py::object ToDetails(const TfLiteEvalTensor& tensor) {
-    return NewTensorDetails(
+    return NewReadOnlyTensorDetails(
         tensor.type, tensor.dims,
         NewTensorArray(tensor.type, tensor.dims, tensor.data.data,
                        EvalTensorBytes(&tensor), false));
