@@ -244,15 +244,22 @@ PyObject* GetEvalTensorDetails(const TfLiteEvalTensor* eval_tensor) {
 // types numpy lacks) it is a 1-D uint8 array of the raw bytes.
 py::object NewTensorArray(TfLiteType type, const TfLiteIntArray* dims,
                           const void* data, size_t bytes, bool writeable) {
+  // Zero the array only when there is no data to copy into it.
+  auto new_array = [data](int nd, npy_intp* shape, int py_type) {
+    PyObject* array = data != nullptr ? PyArray_SimpleNew(nd, shape, py_type)
+                                      : PyArray_ZEROS(nd, shape, py_type, 0);
+    if (array == nullptr) {
+      throw pybind11::error_already_set();
+    }
+    return array;
+  };
+
   PyObject* array = nullptr;
   const int py_type = TfLiteTypeToPyArrayType(type);
   if (dims != nullptr && py_type != NPY_NOTYPE && py_type != NPY_USERDEF &&
       py_type != NPY_OBJECT && py_type != NPY_STRING) {
     std::vector<npy_intp> shape(dims->data, dims->data + dims->size);
-    array = PyArray_ZEROS(shape.size(), shape.data(), py_type, 0);
-    if (array == nullptr) {
-      throw pybind11::error_already_set();
-    }
+    array = new_array(shape.size(), shape.data(), py_type);
     if (static_cast<size_t>(
             PyArray_NBYTES(reinterpret_cast<PyArrayObject*>(array))) != bytes) {
       Py_DECREF(array);
@@ -261,14 +268,11 @@ py::object NewTensorArray(TfLiteType type, const TfLiteIntArray* dims,
   }
   if (array == nullptr) {
     npy_intp size = static_cast<npy_intp>(bytes);
-    array = PyArray_ZEROS(1, &size, NPY_UINT8, 0);
-    if (array == nullptr) {
-      throw pybind11::error_already_set();
-    }
+    array = new_array(1, &size, NPY_UINT8);
   }
 
   PyArrayObject* np_array = reinterpret_cast<PyArrayObject*>(array);
-  if (data != nullptr && bytes > 0) {
+  if (data != nullptr) {
     std::memcpy(PyArray_DATA(np_array), data, bytes);
   }
   if (!writeable) {
@@ -297,7 +301,8 @@ class PythonDecodeState : public DecodeState {
       // array of zeros that carries only the output's shape and type.
       py::object py_output = NewTensorArray(output.type, output.dims, nullptr,
                                             output.bytes, false);
-      CallMethod("setup", ToArray(input), ToArray(ancillary), py_output);
+      py::handle(instance_).attr("setup")(ToArray(input), ToArray(ancillary),
+                                          py_output);
     } catch (pybind11::error_already_set& e) {
       e.restore();
       MicroPrintf("Python DecodeState.setup failed");
@@ -313,7 +318,8 @@ class PythonDecodeState : public DecodeState {
       const size_t output_bytes = EvalTensorBytes(&output);
       py::object py_output = NewTensorArray(
           output.type, output.dims, output.data.data, output_bytes, true);
-      CallMethod("decode", ToArray(input), ToArray(ancillary), py_output);
+      py::handle(instance_).attr("decode")(ToArray(input), ToArray(ancillary),
+                                           py_output);
 
       PyArrayObject* np_output =
           reinterpret_cast<PyArrayObject*>(py_output.ptr());
@@ -342,11 +348,6 @@ class PythonDecodeState : public DecodeState {
   static py::object ToArray(const TfLiteEvalTensor& tensor) {
     return NewTensorArray(tensor.type, tensor.dims, tensor.data.data,
                           EvalTensorBytes(&tensor), false);
-  }
-
-  void CallMethod(const char* name, const py::object& input,
-                  const py::object& ancillary, const py::object& output) {
-    py::handle(instance_).attr(name)(input, ancillary, output);
   }
 
   PyObject* const instance_;

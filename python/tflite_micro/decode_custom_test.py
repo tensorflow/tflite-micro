@@ -98,7 +98,7 @@ class ScaleDecodeState(_DecodeState):
     ScaleDecodeState.instances.append(self)
 
   def setup(self, input, ancillary, output):
-    self.setup_calls.append((input.copy(), ancillary.copy(), output.copy()))
+    self.setup_calls.append((input, ancillary, output))
     self.scale = np.frombuffer(
       ancillary.tobytes(), dtype=_SCALE_DTYPE, count=1, offset=_SCALE_OFFSET
     )[0]

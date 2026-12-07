@@ -218,7 +218,6 @@ class Interpreter(object):
           "Decode custom registration values must be subclasses of"
           f" Interpreter.DecodeState: {state_class!r}"
         )
-    self._decode_custom_registrations = dict(decode_custom_registrations)
 
     # This is a heuristic to ensure that the arena is sufficiently sized.
     if arena_size is None:
@@ -233,7 +232,7 @@ class Interpreter(object):
       num_resource_variables,
       _ENUM_TRANSLATOR[intrepreter_config],
       alt_decompression_memory_size,
-      self._decode_custom_registrations,
+      decode_custom_registrations,
     )
 
   @classmethod
