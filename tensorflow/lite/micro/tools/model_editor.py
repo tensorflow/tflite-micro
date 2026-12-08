@@ -833,26 +833,29 @@ def read(buffer: bytes) -> Model:
   # Create Model wrapping the ModelT; all fields preserved in _fb
   model = Model(_fb=fb_model)
 
+  # An absent vector reads as None. Treat it as empty, as other readers
+  # do: the C++ object API leaves out empty vectors when it packs.
+
   # Create all buffers first (so tensors can reference them)
-  for i, fb_buf in enumerate(fb_model.buffers):
+  for i, fb_buf in enumerate(fb_model.buffers or []):
     buf_data = bytes(fb_buf.data) if fb_buf.data is not None else b''
     buf = Buffer(data=buf_data, index=i)
     model.buffers.append(buf)
 
   # Read operator codes
-  for fb_opcode in fb_model.operatorCodes:
+  for fb_opcode in fb_model.operatorCodes or []:
     # Create OperatorCode wrapping the OperatorCodeT; all fields preserved in _fb
     opcode = OperatorCode(_fb=fb_opcode)
     model.operator_codes.append(opcode)
 
   # Read subgraphs
-  for sg_idx, fb_sg in enumerate(fb_model.subgraphs):
+  for sg_idx, fb_sg in enumerate(fb_model.subgraphs or []):
     # Create Subgraph wrapping the SubGraphT; all fields preserved in _fb
     sg = Subgraph(_fb=fb_sg)
     sg._index = sg_idx
 
     # Read tensors
-    for tensor_idx, fb_tensor in enumerate(fb_sg.tensors):
+    for tensor_idx, fb_tensor in enumerate(fb_sg.tensors or []):
       # Resolve buffer reference
       # Buffer 0 is the empty buffer (TFLite convention), so treat it as None
       buf = None if fb_tensor.buffer == 0 else model.buffers[fb_tensor.buffer]
@@ -882,7 +885,7 @@ def read(buffer: bytes) -> Model:
       sg.tensors.append(tensor)
 
     # Read operators
-    for op_idx, fb_op in enumerate(fb_sg.operators):
+    for op_idx, fb_op in enumerate(fb_sg.operators or []):
       # Get operator code info
       opcode_obj = model.operator_codes[fb_op.opcodeIndex]
 

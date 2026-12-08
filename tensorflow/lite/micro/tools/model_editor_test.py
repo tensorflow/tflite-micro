@@ -1459,6 +1459,22 @@ class TestReadEdgeCases(unittest.TestCase):
     self.assertEqual(len(model.subgraphs[0].operators[0].inputs), 1)
     self.assertEqual(model.subgraphs[0].operators[0].outputs, [])
 
+  def test_read_absent_vectors(self):
+    """read() takes an absent vector as empty, as the C++ object API
+    leaves out empty vectors."""
+    model_t = tflite.ModelT()
+    model_t.version = 3
+    model_t.subgraphs = [tflite.SubGraphT()]
+    model = model_editor.read(_pack_model(model_t))
+    self.assertEqual(len(model.buffers), 0)
+    self.assertEqual(model.operator_codes, [])
+    self.assertEqual(model.subgraphs[0].tensors, [])
+    self.assertEqual(model.subgraphs[0].operators, [])
+
+    # A model with no subgraphs at all.
+    model_t.subgraphs = None
+    self.assertEqual(model_editor.read(_pack_model(model_t)).subgraphs, [])
+
   def test_int64_tensor(self):
     """Verify INT64 tensors are correctly handled."""
     model_t = tflite.ModelT()
