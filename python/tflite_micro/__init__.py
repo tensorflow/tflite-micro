@@ -30,4 +30,9 @@ from tflite_micro.tensorflow.lite.micro import compression
 # Provide a convenient alias for the model editor
 from tflite_micro.tensorflow.lite.micro.tools import model_editor
 
-__all__ = ["runtime", "__version__", "compression", "model_editor"]
+# Provide an alias for the schema, whose types the model editor takes
+from tflite_micro.tensorflow.lite.micro.python import (
+  schema_py_generated as schema,
+)
+
+__all__ = ["runtime", "__version__", "compression", "model_editor", "schema"]
