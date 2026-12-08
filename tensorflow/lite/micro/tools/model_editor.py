@@ -192,8 +192,12 @@ class Tensor:
 
   @property
   def shape(self) -> tuple:
-    """Tensor shape as tuple."""
-    return tuple(self._fb.shape) if self._fb.shape is not None else ()
+    """Tensor shape as a tuple of ints."""
+    # A read model's TensorT stores the shape as a numpy array, whose
+    # elements are numpy integers.
+    if self._fb.shape is None:
+      return ()
+    return tuple(int(d) for d in self._fb.shape)
 
   @shape.setter
   def shape(self, value):
