@@ -16,6 +16,7 @@
 Provides a clean API for creating, reading, and modifying TFLite models.
 """
 
+import collections
 import copy
 from dataclasses import dataclass
 from typing import Optional, Union, List
@@ -722,6 +723,8 @@ class Model:
     self.buffers = buffers if buffers is not None else _BufferList()
     self.operator_codes = operator_codes if operator_codes is not None else []
     self.metadata = metadata if metadata is not None else {}
+    # The buffer each metadata value was read from, by name
+    self._metadata_buffers = {}
 
     # Set description if provided (overrides _fb value)
     if description is not None:
@@ -936,6 +939,7 @@ def read(buffer: bytes) -> Model:
       value = bytes(buffer.data) if buffer.data is not None else b''
 
       model.metadata[name] = value
+      model._metadata_buffers[name] = model.buffers[entry.buffer]
 
   return model
 
@@ -1171,14 +1175,30 @@ class _ModelCompiler:
 
   def _compile_metadata(self):
     """Compile metadata, creating buffers for metadata values."""
+    # Write a value back to the buffer it was read from, rather than
+    # leave a stale copy there, and empty the buffer of a deleted name.
+    read_from = {
+      name: self._buffer_map[id(buf)]
+      for name, buf in self.model._metadata_buffers.items()
+      if id(buf) in self._buffer_map
+    }
+    owners = collections.Counter(read_from.values())
+    read_from = {n: i for n, i in read_from.items() if owners[i] == 1}
+    for name, index in read_from.items():
+      if name not in self.model.metadata:
+        self._buffers[index] = _AlignedBufferT(b"")
+
     if not self.model.metadata:
       return []
 
     metadata_entries = []
     for name, value in self.model.metadata.items():
-      # Create buffer for metadata value
-      self._buffers.append(_AlignedBufferT(value))
-      buf_index = len(self._buffers) - 1
+      if name in read_from:
+        buf_index = read_from[name]
+        self._buffers[buf_index] = _AlignedBufferT(value)
+      else:
+        self._buffers.append(_AlignedBufferT(value))
+        buf_index = len(self._buffers) - 1
 
       # Create metadata entry
       entry = tflite.MetadataT()

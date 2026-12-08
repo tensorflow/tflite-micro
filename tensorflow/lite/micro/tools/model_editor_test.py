@@ -315,7 +315,7 @@ class TestFileFormat(unittest.TestCase):
         if buf.DataLength():
           # Field offset 4 is the vtable slot of Buffer.data.
           starts.append(buf._tab.Vector(buf._tab.Offset(4)))
-      self.assertGreaterEqual(len(starts), 6)
+      self.assertEqual(len(starts), 6)
       self.assertEqual([s % 16 for s in starts], [0] * len(starts))
 
 
@@ -904,6 +904,22 @@ class TestReadModifyWrite(unittest.TestCase):
     self.assertEqual(len(model3.metadata), 2)
     self.assertEqual(model3.metadata["original"], b"modified_metadata")
     self.assertEqual(model3.metadata["new_key"], b"new_value")
+
+  def test_metadata_stored_once(self):
+    """Building a read model stores each metadata value once."""
+    buffers = len(model_editor.read(self.fb).buffers)
+    model = model_editor.read(self.fb)
+    model.metadata["original"] = b"modified_metadata"
+    rebuilt = model_editor.read(model.build())
+    self.assertEqual(len(rebuilt.buffers), buffers)
+    self.assertEqual(rebuilt.metadata["original"], b"modified_metadata")
+
+  def test_deleted_metadata_leaves_no_data(self):
+    """Deleting a read metadata entry drops its value from the model."""
+    model = model_editor.read(self.fb)
+    del model.metadata["original"]
+    fb = bytes(model.build())
+    self.assertNotIn(b"metadata", fb)
 
 
 class TestSubgraphInputsOutputs(unittest.TestCase):
