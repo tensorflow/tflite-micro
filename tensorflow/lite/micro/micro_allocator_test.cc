@@ -364,7 +364,12 @@ TEST(MicroAllocatorTest, ReplayWithUnalignedArenaEnd) {
   ASSERT_EQ(arena + 32, original.AllocatePersistentBuffer(8, 8));
   ASSERT_EQ(arena + 16, original.AllocatePersistentBuffer(16, 16));
   EXPECT_EQ(32u, allocator.used_bytes());
-  EXPECT_EQ(32u, original.GetPeakUsedBytes(allocator.persistent_used_bytes()));
+  const size_t persistent = allocator.persistent_used_bytes();
+  const tflite::INonPersistentBufferAllocator& buffers = original;
+  EXPECT_EQ(32u, original.GetPeakUsedBytes(persistent));
+  EXPECT_EQ(32u, buffers.GetPeakUsedBytes(persistent));
+  EXPECT_EQ(40u, original.GetPeakUsedBytes(persistent, 16));
+  EXPECT_EQ(40u, buffers.GetPeakUsedBytes(persistent, 16));
 
   // With a 32-byte arena the second tail allocation would overlap the head.
   const size_t required = allocator.required_bytes();

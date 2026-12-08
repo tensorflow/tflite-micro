@@ -99,8 +99,10 @@ class SingleArenaBufferAllocator : public INonPersistentBufferAllocator,
   size_t GetPeakNonPersistentUsedBytes() const override {
     return peak_non_persistent_bytes_;
   }
+
+  using INonPersistentBufferAllocator::GetPeakUsedBytes;
   size_t GetPeakUsedBytes(size_t persistent_bytes,
-                          size_t alignment = 1) const override;
+                          size_t alignment) const override;
 
   // Returns the size of all allocations in the tail section in bytes.
   size_t GetPersistentUsedBytes() const override;

@@ -57,6 +57,7 @@ TEST(NonPersistentArenaBufferAllocatorTest, PeakSurvivesResetAndResize) {
   EXPECT_EQ(20u, allocator.GetNonPersistentUsedBytes());
   EXPECT_EQ(80u, allocator.GetPeakNonPersistentUsedBytes());
   EXPECT_EQ(112u, allocator.GetPeakUsedBytes(32));
+  EXPECT_EQ(112u, allocator.GetPeakUsedBytes(32, 16));
 }
 
 // Test allocate and deallocate temp buffer.

@@ -97,11 +97,16 @@ class INonPersistentBufferAllocator {
     return GetNonPersistentUsedBytes();
   }
 
+  // Report the observed peak without extra padding for replay.
+  size_t GetPeakUsedBytes(size_t persistent_bytes) const {
+    return GetPeakUsedBytes(persistent_bytes, /*alignment=*/1);
+  }
+
   // A shared arena tracks the simultaneous peak and can allow for changes
   // in tail padding when replayed at the requested alignment. Separate arenas
   // must each fit their own peak. Pass the aligned persistent capacity here.
   virtual size_t GetPeakUsedBytes(size_t persistent_bytes,
-                                  size_t /*alignment*/ = 1) const {
+                                  size_t /*alignment*/) const {
     return persistent_bytes + GetPeakNonPersistentUsedBytes();
   }
 
