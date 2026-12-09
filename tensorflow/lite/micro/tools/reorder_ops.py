@@ -26,7 +26,15 @@ Usage:
   bazel run tensorflow/lite/micro/tools:reorder_ops -- \
       --input=<input.tflite> \
       --output=<output.tflite> \
-      --ops=<operator_name[,operator_name]...>
+      --ops=<operator_name[,operator_name]...> \
+      [--arena_size=<bytes>]
+
+Run this way, the tool also runs inference on the model in the TFLM Python
+interpreter, before and after reordering, giving both runs the same random
+input data, drawn with seed 42. For each run it prints the tensor arena
+allocations and a CRC32 of the output data, and it warns if the CRCs
+differ. The interpreter's tensor arena is --arena_size bytes, or 10 times
+the model size by default.
 
 The module can also be imported. Its public API is reorder(), which works
 on a .tflite flatbuffer, and reorder_model(), which works on a model read
@@ -110,6 +118,8 @@ Memory:
 """
 
 import argparse
+import difflib
+import zlib
 from pathlib import Path
 from typing import (
   Dict,
@@ -124,6 +134,8 @@ from typing import (
   TypeVar,
   Union,
 )
+
+import numpy as np
 
 from tflite_micro.tensorflow.lite.micro.python import (
   schema_py_generated as tflite,
@@ -757,16 +769,25 @@ def _op_names_to_values(op_names: List[str]) -> FrozenSet[int]:
 
   Raises:
     ValueError: If no name is given, a name is not a builtin operator, or
-      a name is of an operator that is never moved.
+      a name is of an operator that is never moved. For an unknown name,
+      the message suggests the closest operator name, if any is close.
   """
   if not op_names:
     raise ValueError('no operators to reorder')
   op_values = set()
-  builtin_operators = vars(tflite.BuiltinOperator)
+  builtin_operators = {
+    key: value
+    for key, value in vars(tflite.BuiltinOperator).items()
+    if not key.startswith('_')
+  }
   for name in op_names:
     value = builtin_operators.get(name.upper())
     if value is None:
-      raise ValueError(f'unknown operator: {name}')
+      # Suggest a near miss, such as concatenation for concatenate, rather
+      # than correct it, which could reorder operators not meant.
+      matches = difflib.get_close_matches(name.upper(), builtin_operators, n=1)
+      hint = f' (did you mean {matches[0].lower()}?)' if matches else ''
+      raise ValueError(f'unknown operator: {name}{hint}')
     if value in _NEVER_MOVED:
       raise ValueError(f'operator cannot be reordered: {name}')
     op_values.add(value)
@@ -864,17 +885,135 @@ def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
     'insensitive); "custom" names every custom operator',
   )
   parser.add_argument(
+    '--arena_size',
+    type=int,
+    help='tensor arena size in bytes for the TFLM interpreter that reports '
+    'allocations; defaults to 10 times the model size',
+  )
+  parser.add_argument(
     '--debug', action='store_true', help='enable debugging output'
   )
-  return parser.parse_args(argv)
+  args = parser.parse_args(argv)
+  if args.arena_size is not None and args.arena_size <= 0:
+    parser.error('--arena_size must be a positive number of bytes')
+  # Check the operator names now, before any work is done.
+  try:
+    _op_names_to_values(args.ops)
+  except ValueError as error:
+    parser.error(str(error))
+  return args
+
+
+# The seed for the random input data, so that runs of the tool are repeatable.
+_INPUT_SEED = 42
+
+
+def _load_interpreter(buffer: bytes, when: str, arena_size: Optional[int]):
+  """Return a TFLM Python interpreter for a .tflite flatbuffer.
+
+  Creating the interpreter allocates the model's tensors, in an arena of
+  arena_size bytes, or 10 times the model size if None. Exits with an error
+  message, rather than a traceback, if it cannot allocate them, as when the
+  arena is too small.
+  """
+  # Imported here, so that importing this module as a library does not load
+  # the TFLM runtime.
+  from tflite_micro.python.tflite_micro import runtime
+
+  try:
+    return runtime.Interpreter.from_bytes(buffer, arena_size=arena_size)
+  except RuntimeError as error:
+    # TFLM has already printed the reason, such as how many more bytes the
+    # arena needs, to stderr.
+    raise SystemExit(
+      f'error: the TFLM interpreter could not load the model {when} '
+      f'reordering: {error}. If the tensor arena is too small, give a '
+      'larger --arena_size.'
+    ) from error
+
+
+def _random_inputs(interpreter, count: int) -> List[np.ndarray]:
+  """Return random data for each of the interpreter's count inputs.
+
+  The data is drawn with a fixed seed, matching each input's shape and type:
+  floats from [-1, 1), integers from their whole range, and random bytes
+  for any other type.
+  """
+  rng = np.random.default_rng(_INPUT_SEED)
+  inputs = []
+  for index in range(count):
+    details = interpreter.get_input_details(index)
+    shape = tuple(int(dim) for dim in details['shape'])
+    dtype = np.dtype(details['dtype'])
+    if np.issubdtype(dtype, np.floating):
+      data = rng.uniform(-1.0, 1.0, shape).astype(dtype)
+    elif dtype == np.bool_:
+      data = rng.integers(0, 2, shape).astype(np.bool_)
+    elif np.issubdtype(dtype, np.integer):
+      info = np.iinfo(dtype)
+      data = rng.integers(info.min, info.max, shape, dtype, endpoint=True)
+    else:
+      size = int(np.prod(shape)) * dtype.itemsize
+      data = np.frombuffer(rng.bytes(size), dtype).reshape(shape)
+    inputs.append(data)
+  return inputs
+
+
+def _run(interpreter, when: str, inputs: List[np.ndarray], outputs: int) -> int:
+  """Run inference once, print the allocations, and return the outputs' CRC.
+
+  The CRC32 is computed over the data of each of the interpreter's outputs
+  in turn, the number of which is given by outputs. The allocations are
+  printed by the interpreter's recording allocator, to stderr.
+  """
+  for index, data in enumerate(inputs):
+    interpreter.set_input(data, index)
+  try:
+    interpreter.invoke()
+  except RuntimeError as error:
+    raise SystemExit(
+      f'error: inference failed on the model {when} reordering: {error}'
+    ) from error
+
+  # Flush, so the heading comes before the report on stderr.
+  print(f'\nallocations {when} reordering:', flush=True)
+  interpreter.print_allocations()
+
+  crc = 0
+  for index in range(outputs):
+    data = np.ascontiguousarray(interpreter.get_output(index))
+    crc = zlib.crc32(data.tobytes(), crc)
+  print(f'output CRC32 {when} reordering: 0x{crc:08x}')
+  return crc
 
 
 def main(argv: Optional[List[str]] = None) -> None:
   """Run the tool, with the command line arguments or argv if given."""
   args = _parse_args(argv)
-  model = model_editor.read(Path(args.input).read_bytes())
+  buffer = Path(args.input).read_bytes()
+  model = model_editor.read(buffer)
+  # Reordering does not change the subgraph 0 inputs and outputs.
+  input_count = len(model.subgraphs[0].inputs)
+  output_count = len(model.subgraphs[0].outputs)
+
+  # The random inputs are drawn once, and given to both runs.
+  interpreter = _load_interpreter(buffer, 'before', args.arena_size)
+  inputs = _random_inputs(interpreter, input_count)
+  crc_before = _run(interpreter, 'before', inputs, output_count)
+
   moved = reorder_model(model, args.ops, args.debug)
-  Path(args.output).write_bytes(_build(model))
+  output = _build(model)
+  Path(args.output).write_bytes(output)
+
+  interpreter = _load_interpreter(output, 'after', args.arena_size)
+  crc_after = _run(interpreter, 'after', inputs, output_count)
+  if crc_after != crc_before:
+    print(
+      '\nwarning: the output CRC32 changed with reordering, '
+      f'from 0x{crc_before:08x} to 0x{crc_after:08x}'
+    )
+
+  print()
   for subgraph_index, count in moved.items():
     total = len(model.subgraphs[subgraph_index].operators)
     print(f'subgraph {subgraph_index}: moved {count} of {total} operators')

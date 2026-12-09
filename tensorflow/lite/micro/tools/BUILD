@@ -86,7 +86,9 @@ tflm_py_binary(
     srcs = ["reorder_ops.py"],
     deps = [
         ":model_editor",
+        "//python/tflite_micro:runtime",
         "//tensorflow/lite/micro/python:schema_py",
+        "//third_party/py/numpy",
     ],
 )
 
@@ -94,6 +96,11 @@ tflm_py_test(
     name = "reorder_ops_test",
     size = "small",
     srcs = ["reorder_ops_test.py"],
+    tags = [
+        "noasan",
+        "nomsan",  # Python doesn't like these symbols in _runtime.so
+        "noubsan",
+    ],
     deps = [
         ":model_editor",
         ":reorder_ops",
