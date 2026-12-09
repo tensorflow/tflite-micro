@@ -31,11 +31,9 @@ void* XtensaInitFullyConnected(TfLiteContext* context, const char* buffer,
 #else
   void* data = context->AllocatePersistentBuffer(
       context, sizeof(XtensaFullyConnectedOpData));
-#if !defined(HIFIMINI)
   if (InitXtensaContext()) {
     return nullptr;
   }
-#endif
   return data;
 #endif  // defined(VISION_P6)
 }
@@ -113,18 +111,8 @@ TfLiteStatus XtensaCalculateOpDataFullyConnected(
       double real_multiplier = 0.0;
       TF_LITE_ENSURE_STATUS(GetQuantizedConvolutionMultipler(
           context, input, filter, bias, output, &real_multiplier));
-#if defined(HIFIMINI)
-      if (input->type == kTfLiteInt8) {
-        QuantizeMultiplierForInt24(real_multiplier, &data->output_multiplier,
-                                   &data->output_shift);
-      } else {
-        QuantizeMultiplier(real_multiplier, &data->output_multiplier,
-                           &data->output_shift);
-      }
-#else
       QuantizeMultiplier(real_multiplier, &data->output_multiplier,
                          &data->output_shift);
-#endif
     }
 
     data->input_zero_point = input->params.zero_point;

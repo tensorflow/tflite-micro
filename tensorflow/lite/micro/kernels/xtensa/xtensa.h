@@ -16,12 +16,6 @@ limitations under the License.
 #ifndef TENSORFLOW_LITE_MICRO_KERNELS_XTENSA_XTENSA_H_
 #define TENSORFLOW_LITE_MICRO_KERNELS_XTENSA_XTENSA_H_
 
-#if defined(HIFIMINI)
-#include <xtensa/tie/xt_hifi2.h>
-
-#include "tensorflow/lite/micro/kernels/xtensa/fixedpoint_utils_hifimini.h"
-#endif  // defined(HIFMINI)
-
 #if defined(HIFI3) || defined(HIFI4) || defined(HIFI5) || defined(HIFI_IQ)
 #include "include/nnlib/xa_nnlib_api.h"
 #include "include/nnlib/xa_nnlib_standards.h"
