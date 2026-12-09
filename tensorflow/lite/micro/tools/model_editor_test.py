@@ -2189,6 +2189,90 @@ class TestFieldPreservation(unittest.TestCase):
     self.assertEqual(quant2.zeroPoint[0], 128)
 
 
+class TestLegacyOperatorCodes(unittest.TestCase):
+  """Tests for operator codes stored only in deprecated_builtin_code.
+
+  A converter older than schema 3a writes the operator in the byte
+  field deprecated_builtin_code and leaves builtin_code absent, so it
+  reads as 0, the code of ADD.
+  """
+
+  def _legacy_model(self) -> bytes:
+    """Builds FULLY_CONNECTED then SOFTMAX with legacy operator codes."""
+    model = Model(
+      subgraphs=[
+        Subgraph(
+          operators=[
+            Operator(opcode=tflite.BuiltinOperator.FULLY_CONNECTED),
+            Operator(opcode=tflite.BuiltinOperator.SOFTMAX),
+          ]
+        )
+      ]
+    )
+    model_t = tflite.ModelT.InitFromPackedBuf(model.build(), 0)
+    for code in model_t.operatorCodes:
+      code.deprecatedBuiltinCode = code.builtinCode
+      code.builtinCode = 0
+    return _pack_model(model_t)
+
+  @staticmethod
+  def _builtin_codes(fb: bytes) -> list:
+    """Returns each operator's code, resolved as TFLite resolves it."""
+    model_t = tflite.ModelT.InitFromPackedBuf(fb, 0)
+    codes = model_t.operatorCodes
+    return [
+      max(
+        codes[op.opcodeIndex].builtinCode,
+        codes[op.opcodeIndex].deprecatedBuiltinCode,
+      )
+      for op in model_t.subgraphs[0].operators
+    ]
+
+  @unittest.expectedFailure
+  def test_read_resolves_deprecated_code(self):
+    model = model_editor.read(self._legacy_model())
+    self.assertEqual(
+      [op.opcode for op in model.subgraphs[0].operators],
+      [tflite.BuiltinOperator.FULLY_CONNECTED, tflite.BuiltinOperator.SOFTMAX],
+    )
+
+  @unittest.expectedFailure
+  def test_round_trip_keeps_codes_distinct(self):
+    """Each operator keeps its builtin code through read() and build()."""
+    fb = self._legacy_model()
+    rebuilt = model_editor.read(fb).build()
+    self.assertEqual(self._builtin_codes(rebuilt), self._builtin_codes(fb))
+
+  @unittest.expectedFailure
+  def test_new_code_fills_deprecated_field(self):
+    """A built code fills both fields, as the converter does, so readers
+    of either field agree."""
+    model = Model(
+      subgraphs=[
+        Subgraph(
+          operators=[
+            Operator(opcode=tflite.BuiltinOperator.SOFTMAX),
+            Operator(opcode=tflite.BuiltinOperator.DILATE),
+          ]
+        )
+      ]
+    )
+    model_t = tflite.ModelT.InitFromPackedBuf(model.build(), 0)
+    self.assertEqual(
+      [
+        (code.builtinCode, code.deprecatedBuiltinCode)
+        for code in model_t.operatorCodes
+      ],
+      [
+        (tflite.BuiltinOperator.SOFTMAX, tflite.BuiltinOperator.SOFTMAX),
+        (
+          tflite.BuiltinOperator.DILATE,
+          tflite.BuiltinOperator.PLACEHOLDER_FOR_GREATER_OP_CODES,
+        ),
+      ],
+    )
+
+
 class TestOperatorName(unittest.TestCase):
   """Tests for naming an operator's kind as text."""
 
