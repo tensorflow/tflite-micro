@@ -13,6 +13,8 @@
 # limitations under the License.
 """Tests for reorder_ops."""
 
+import contextlib
+import io
 import unittest
 
 import numpy as np
@@ -40,6 +42,19 @@ def _float(name, data=None):
 def _opcodes(buffer: bytes, subgraph_index: int = 0):
   model = model_editor.read(buffer)
   return [op.opcode for op in model.subgraphs[subgraph_index].operators]
+
+
+def _labels(buffer: bytes, subgraph_index: int = 0):
+  """Label each operator of a subgraph by its kind and first output.
+
+  Operators without outputs are labeled by kind alone. This tells apart
+  operators of the same kind, such as two READ_VARIABLEs.
+  """
+  model = model_editor.read(buffer)
+  return [
+    f"{op.opcode_name}->{op.outputs[0].name}" if op.outputs else
+    op.opcode_name for op in model.subgraphs[subgraph_index].operators
+  ]
 
 
 class ReorderTest(unittest.TestCase):
@@ -96,10 +111,16 @@ class ReorderTest(unittest.TestCase):
       np.frombuffer(dequantize.inputs[0].buffer.data, dtype=np.int8),
       self.weights_data)
 
-  def test_no_ops_leaves_order(self):
-    """With no operators named, the original order is kept."""
-    result = reorder_ops.reorder(self._dequantize_model(), [])
-    self.assertEqual(_opcodes(result), [_OP.DEQUANTIZE, _OP.RELU, _OP.ADD])
+  def test_no_ops_raises(self):
+    """Naming no operators raises ValueError, as there is nothing to do."""
+    with self.assertRaisesRegex(ValueError, "no operators"):
+      reorder_ops.reorder(self._dequantize_model(), [])
+
+  def test_main_requires_ops(self):
+    """The command line rejects a missing --ops, exiting with an error."""
+    with contextlib.redirect_stderr(io.StringIO()):
+      with self.assertRaises(SystemExit):
+        reorder_ops.main(["--input=in.tflite", "--output=out.tflite"])
 
   def test_unknown_op_name(self):
     """A name that is not a builtin operator raises ValueError."""
@@ -156,15 +177,166 @@ class ReorderTest(unittest.TestCase):
       self.assertEqual(_opcodes(output_path.read_bytes()),
                        [_OP.RELU, _OP.DEQUANTIZE, _OP.ADD])
 
+  def test_long_chain_of_pending_ops(self):
+    """A chain of pending operators longer than the recursion limit works.
+
+    3000 named RELUs each read the one before, and only the final ADD reads
+    the last, so all are pending when ADD places them. They are placed by
+    an explicit stack, not recursion, and move past the unrelated ABS.
+    """
+    length = 3000
+    inp = _float("input")
+    absolute = _float("abs")
+    out = _float("output")
+    ops = []
+    previous = inp
+    for index in range(length):
+      relu = _float(f"relu{index}")
+      ops.append(Operator(opcode=_OP.RELU, inputs=[previous], outputs=[relu]))
+      previous = relu
+    ops.append(Operator(opcode=_OP.ABS, inputs=[inp], outputs=[absolute]))
+    ops.append(
+      Operator(opcode=_OP.ADD, inputs=[previous, absolute], outputs=[out]))
+    model = bytes(
+      Model(subgraphs=[Subgraph(inputs=[inp], outputs=[out], operators=ops)
+                       ]).build())
+
+    result = reorder_ops.reorder(model, ["relu"])
+    self.assertEqual(_opcodes(result),
+                     [_OP.ABS] + [_OP.RELU] * length + [_OP.ADD])
+    self.assertEqual(_labels(result)[1:3], ["RELU->relu0", "RELU->relu1"])
+
+  def test_metadata_buffers_not_duplicated(self):
+    """The output keeps one copy of each metadata buffer.
+
+    model_editor.read() keeps the buffers of metadata, and build() writes
+    the metadata again into new buffers. The reordered model must have as
+    many buffers as the input, and the same metadata.
+    """
+    model = Model(
+      metadata={"min_runtime_version": b"1.5.0"},
+      subgraphs=[
+        Subgraph(operators=[
+          Operator(opcode=_OP.RELU, inputs=[_float("input")],
+                   outputs=[_float("output")]),
+        ])
+      ],
+    )
+    original = bytes(model.build())
+
+    result = reorder_ops.reorder(original, ["relu"])
+    self.assertEqual(len(model_editor.read(result).buffers),
+                     len(model_editor.read(original).buffers))
+    self.assertEqual(model_editor.read(result).metadata,
+                     {"min_runtime_version": b"1.5.0"})
+
+  def test_debug_reports_unreached_subgraph(self):
+    """With debug, subgraphs that nothing calls are reported, unchanged.
+
+    Subgraph 1 is not called from subgraph 0, so its named DEQUANTIZE is
+    not moved, and the debug output lists it as not reached.
+    """
+    inp = _float("input")
+    out = _float("output")
+    other_in = _float("other_input")
+    other_dequantized = _float("other_dequantized")
+    other_relu = _float("other_relu")
+    other_out = _float("other_output")
+    model = bytes(
+      Model(subgraphs=[
+        Subgraph(inputs=[inp], outputs=[out], operators=[
+          Operator(opcode=_OP.RELU, inputs=[inp], outputs=[out]),
+        ]),
+        Subgraph(inputs=[other_in], outputs=[other_out], operators=[
+          Operator(opcode=_OP.DEQUANTIZE, inputs=[other_in],
+                   outputs=[other_dequantized]),
+          Operator(opcode=_OP.RELU, inputs=[other_in],
+                   outputs=[other_relu]),
+          Operator(opcode=_OP.ADD, inputs=[other_dequantized, other_relu],
+                   outputs=[other_out]),
+        ]),
+      ]).build())
+
+    output = io.StringIO()
+    with contextlib.redirect_stdout(output):
+      result = reorder_ops.reorder(model, ["dequantize"], debug=True)
+    self.assertIn("subgraphs not reached, left as they are: [1]",
+                  output.getvalue())
+    self.assertEqual(_opcodes(result, 1),
+                     [_OP.DEQUANTIZE, _OP.RELU, _OP.ADD])
+
+
+class InvalidModelTest(unittest.TestCase):
+  """Models the tool cannot reorder raise ValueError, not assertions."""
+
+  def test_tensor_with_two_producers(self):
+    """Two operators writing one tensor is an invalid model."""
+    inp = _float("input")
+    out = _float("output")
+    model = bytes(
+      Model(subgraphs=[
+        Subgraph(inputs=[inp], outputs=[out], operators=[
+          Operator(opcode=_OP.RELU, inputs=[inp], outputs=[out]),
+          Operator(opcode=_OP.ABS, inputs=[inp], outputs=[out]),
+        ])
+      ]).build())
+    with self.assertRaisesRegex(ValueError, "more than one producer"):
+      reorder_ops.reorder(model, ["relu"])
+
+  def test_missing_options(self):
+    """An IF without IfOptions, so without its branches, is invalid."""
+    cond = Tensor(shape=(), dtype=tflite.TensorType.BOOL, name="cond")
+    out = _float("output")
+    model = bytes(
+      Model(subgraphs=[
+        Subgraph(inputs=[cond], outputs=[out], operators=[
+          Operator(opcode=_OP.IF, inputs=[cond], outputs=[out]),
+        ])
+      ]).build())
+    with self.assertRaisesRegex(ValueError, "has no IfOptions"):
+      reorder_ops.reorder(model, ["relu"])
+
+  def test_subgraph_calls_itself(self):
+    """A WHILE body that runs a WHILE with itself as body is rejected.
+
+    Processing the body would otherwise never end.
+    """
+    def while_op(value, result):
+      return Operator(opcode=_OP.WHILE, inputs=[value], outputs=[result],
+                      options=tflite.WhileOptionsT(condSubgraphIndex=2,
+                                                   bodySubgraphIndex=1))
+
+    inp = _float("input")
+    out = _float("output")
+    body_in = _float("body_input")
+    body_out = _float("body_output")
+    cond_in = _float("cond_input")
+    keep_going = Tensor(shape=(), dtype=tflite.TensorType.BOOL,
+                        name="keep_going")
+    model = bytes(
+      Model(subgraphs=[
+        Subgraph(inputs=[inp], outputs=[out],
+                 operators=[while_op(inp, out)]),
+        Subgraph(inputs=[body_in], outputs=[body_out],
+                 operators=[while_op(body_in, body_out)]),
+        Subgraph(inputs=[cond_in], outputs=[keep_going], operators=[
+          Operator(opcode=_OP.LESS, inputs=[cond_in, cond_in],
+                   outputs=[keep_going]),
+        ]),
+      ]).build())
+    with self.assertRaisesRegex(ValueError, "subgraph 1 calls itself"):
+      reorder_ops.reorder(model, ["relu"])
+
 
 def _resource(name):
   return Tensor(shape=(), dtype=tflite.TensorType.RESOURCE, name=name)
 
 
-def _var_handle(handle, shared_name="var"):
+def _var_handle(handle, shared_name="var", container=None):
   """A VAR_HANDLE outputting handle, for the variable named shared_name."""
   return Operator(opcode=_OP.VAR_HANDLE, outputs=[handle],
-                  options=tflite.VarHandleOptionsT(sharedName=shared_name))
+                  options=tflite.VarHandleOptionsT(container=container,
+                                                   sharedName=shared_name))
 
 
 def _call_once(init_subgraph_index):
@@ -173,14 +345,20 @@ def _call_once(init_subgraph_index):
     options=tflite.CallOnceOptionsT(initSubgraphIndex=init_subgraph_index))
 
 
-def _init_subgraph(shared_name="var"):
-  """A CALL_ONCE init subgraph, assigning a constant to a variable."""
-  handle = _resource("init_handle")
+def _init_subgraph(*shared_names):
+  """A CALL_ONCE init subgraph, assigning a constant to each variable.
+
+  The variables are named shared_names, or "var" if none are given, and
+  get ids in that order, as the init subgraph is processed first.
+  """
   value = _float("init_value", np.zeros(4, dtype=np.float32))
-  return Subgraph(operators=[
-    _var_handle(handle, shared_name),
-    Operator(opcode=_OP.ASSIGN_VARIABLE, inputs=[handle, value]),
-  ])
+  operators = []
+  for index, name in enumerate(shared_names or ("var",)):
+    handle = _resource(f"init_handle{index}")
+    operators.append(_var_handle(handle, name))
+    operators.append(
+      Operator(opcode=_OP.ASSIGN_VARIABLE, inputs=[handle, value]))
+  return Subgraph(operators=operators)
 
 
 class VariableTest(unittest.TestCase):
@@ -400,6 +578,251 @@ class VariableTest(unittest.TestCase):
       _OP.ASSIGN_VARIABLE,
       _OP.ADD,
     ])
+
+
+class VariableIdentityTest(unittest.TestCase):
+  """How resource tensors are matched to variables.
+
+  Each test has two READ_VARIABLEs, both read only by the final ADDs, and
+  an ASSIGN_VARIABLE between them and the ADDs. A read of the variable
+  assigned must stay before the assignment; a read of another variable
+  moves past it. Which reads move shows which variable the assignment's
+  resource tensor was matched to.
+  """
+
+  def _model(self, main_ops, assign_handle, extra_inputs=(),
+             extra_subgraphs=(), init_names=("v", "w")):
+    """Main subgraph: main_ops, two reads, RELU, ASSIGN, then two ADDs.
+
+    The reads are of resource tensors "hv" and "hw", which main_ops must
+    output or extra_inputs include. The ASSIGN_VARIABLE assigns
+    assign_handle. Subgraph 1 is a CALL_ONCE init subgraph assigning the
+    variables init_names; extra_subgraphs follow it.
+    """
+    tensors = {}
+
+    def tensor(name):
+      if name not in tensors:
+        tensors[name] = (_resource(name) if name.startswith("h") else
+                         _float(name))
+      return tensors[name]
+
+    inp = tensor("input")
+    ops = [_call_once(1)]
+    for opcode, inputs, outputs, options in main_ops:
+      ops.append(
+        Operator(opcode=opcode, inputs=[tensor(n) for n in inputs],
+                 outputs=[tensor(n) for n in outputs], options=options))
+    ops += [
+      Operator(opcode=_OP.READ_VARIABLE, inputs=[tensor("hv")],
+               outputs=[tensor("read_v")]),
+      Operator(opcode=_OP.READ_VARIABLE, inputs=[tensor("hw")],
+               outputs=[tensor("read_w")]),
+      Operator(opcode=_OP.RELU, inputs=[inp], outputs=[tensor("relu")]),
+      Operator(opcode=_OP.ASSIGN_VARIABLE,
+               inputs=[tensor(assign_handle), tensor("relu")]),
+      Operator(opcode=_OP.ADD, inputs=[tensor("read_v"), tensor("read_w")],
+               outputs=[tensor("sum")]),
+      Operator(opcode=_OP.ADD, inputs=[tensor("sum"), tensor("relu")],
+               outputs=[tensor("output")]),
+    ]
+    main = Subgraph(inputs=[tensor(n) for n in extra_inputs] + [inp],
+                    outputs=[tensor("output")], operators=ops)
+    return bytes(
+      Model(subgraphs=[main, _init_subgraph(*init_names)] +
+            list(extra_subgraphs)).build())
+
+  def _handles(self):
+    """main_ops making "hv" and "hw", the handles of variables v and w."""
+    return [
+      (_OP.VAR_HANDLE, [], ["hv"], tflite.VarHandleOptionsT(sharedName="v")),
+      (_OP.VAR_HANDLE, [], ["hw"], tflite.VarHandleOptionsT(sharedName="w")),
+    ]
+
+  # The order when the assignment is of v: read_v stays before it, and
+  # read_w moves past it to the first ADD.
+  _ASSIGNS_V = [
+    "READ_VARIABLE->read_v",
+    "ASSIGN_VARIABLE",
+    "READ_VARIABLE->read_w",
+  ]
+
+  def _tail(self, result):
+    """The labels from the first READ_VARIABLE up to the first ADD."""
+    labels = _labels(result)
+    start = min(i for i, label in enumerate(labels)
+                if label.startswith("READ_VARIABLE"))
+    end = labels.index("ADD->sum")
+    return [label for label in labels[start:end] if label != "RELU->relu"]
+
+  def test_missing_and_empty_container_are_one_variable(self):
+    """A VAR_HANDLE with no container and one with an empty container match.
+
+    TFLM treats a missing container as an empty one. The assignment is
+    through a third handle of v, "ha", with an empty container, while "hv"
+    has none; the read of v must still stay before it.
+    """
+    main_ops = self._handles() + [
+      (_OP.VAR_HANDLE, [], ["ha"],
+       tflite.VarHandleOptionsT(container="", sharedName="v")),
+    ]
+    result = reorder_ops.reorder(self._model(main_ops, "ha"),
+                                 ["read_variable"])
+    self.assertEqual(self._tail(result), self._ASSIGNS_V)
+
+  def test_while_output_refers_to_its_variable(self):
+    """A WHILE output resource whose body passes it through is the same variable.
+
+    The WHILE body outputs its resource input unchanged, so the WHILE's
+    resource output "hwhile" refers to v. Assigning through it holds back
+    the read of v but not the read of w.
+    """
+    cond_handle = _resource("cond_handle")
+    cond_value = _float("cond_value")
+    keep_going = Tensor(shape=(), dtype=tflite.TensorType.BOOL,
+                        name="keep_going")
+    cond = Subgraph(inputs=[cond_handle, cond_value], outputs=[keep_going],
+                    operators=[
+                      Operator(opcode=_OP.LESS,
+                               inputs=[cond_value, cond_value],
+                               outputs=[keep_going]),
+                    ])
+    body_handle = _resource("body_handle")
+    body_value = _float("body_value")
+    body_out = _float("body_out")
+    body = Subgraph(inputs=[body_handle, body_value],
+                    outputs=[body_handle, body_out],
+                    operators=[
+                      Operator(opcode=_OP.RELU, inputs=[body_value],
+                               outputs=[body_out]),
+                    ])
+    main_ops = self._handles() + [
+      (_OP.WHILE, ["hv", "input"], ["hwhile", "while_out"],
+       tflite.WhileOptionsT(condSubgraphIndex=2, bodySubgraphIndex=3)),
+    ]
+    result = reorder_ops.reorder(
+      self._model(main_ops, "hwhile", extra_subgraphs=[cond, body]),
+      ["read_variable"])
+    self.assertEqual(self._tail(result), self._ASSIGNS_V)
+
+  def test_if_output_refers_to_variable_both_branches_pass(self):
+    """An IF output resource both branches pass through is the same variable.
+
+    Both branches output their resource input unchanged, so the IF's
+    resource output "hif" refers to v. Assigning through it holds back the
+    read of v but not the read of w.
+    """
+    def branch(prefix):
+      handle = _resource(f"{prefix}_handle")
+      return Subgraph(inputs=[handle], outputs=[handle])
+
+    cond_main = ("cond",)
+    main_ops = self._handles() + [
+      (_OP.IF, ["cond", "hv"], ["hif"],
+       tflite.IfOptionsT(thenSubgraphIndex=2, elseSubgraphIndex=3)),
+    ]
+    model = self._model(main_ops, "hif", extra_inputs=cond_main,
+                        extra_subgraphs=[branch("then"), branch("else")])
+    result = reorder_ops.reorder(model, ["read_variable"])
+    self.assertEqual(self._tail(result), self._ASSIGNS_V)
+
+  def test_assignment_to_unknown_variable_holds_back_all_reads(self):
+    """An assignment through a resource of unknown origin holds back every read.
+
+    "hx" is a subgraph input, so which variable it refers to is unknown.
+    The assignment through it might be of v or w, so both reads stay
+    before it, in their original order.
+    """
+    result = reorder_ops.reorder(
+      self._model(self._handles(), "hx", extra_inputs=("hx",)),
+      ["read_variable"])
+    self.assertEqual(self._tail(result), [
+      "READ_VARIABLE->read_v",
+      "READ_VARIABLE->read_w",
+      "ASSIGN_VARIABLE",
+    ])
+
+  def test_read_of_unknown_variable_held_back_by_any_assignment(self):
+    """A read through a resource of unknown origin is held back by any assignment.
+
+    "hw" is a subgraph input here, so the variable read_w reads is unknown,
+    and might be v. The assignment of v holds back both reads.
+    """
+    main_ops = [
+      (_OP.VAR_HANDLE, [], ["hv"], tflite.VarHandleOptionsT(sharedName="v")),
+    ]
+    result = reorder_ops.reorder(
+      self._model(main_ops, "hv", extra_inputs=("hw",)), ["read_variable"])
+    self.assertEqual(self._tail(result), [
+      "READ_VARIABLE->read_v",
+      "READ_VARIABLE->read_w",
+      "ASSIGN_VARIABLE",
+    ])
+
+  def test_pending_reads_placed_in_original_order(self):
+    """Reads held back by one assignment keep their original order.
+
+    The IF's then branch assigns both v and w, so both reads are placed
+    before the IF. read_w comes first in the model, though w's variable id
+    is the higher, and it stays first.
+    """
+    then_v = _resource("then_v")
+    then_w = _resource("then_w")
+    value = _float("then_value", np.ones(4, dtype=np.float32))
+    then_branch = Subgraph(inputs=[then_v, then_w], operators=[
+      Operator(opcode=_OP.ASSIGN_VARIABLE, inputs=[then_v, value]),
+      Operator(opcode=_OP.ASSIGN_VARIABLE, inputs=[then_w, value]),
+    ])
+    else_branch = Subgraph(inputs=[_resource("else_v"), _resource("else_w")])
+    hv = _resource("hv")
+    hw = _resource("hw")
+    cond = Tensor(shape=(), dtype=tflite.TensorType.BOOL, name="cond")
+    read_v = _float("read_v")
+    read_w = _float("read_w")
+    out = _float("output")
+    main = Subgraph(inputs=[cond], outputs=[out], operators=[
+      _call_once(3),
+      _var_handle(hv, "v"),
+      _var_handle(hw, "w"),
+      Operator(opcode=_OP.READ_VARIABLE, inputs=[hw], outputs=[read_w]),
+      Operator(opcode=_OP.READ_VARIABLE, inputs=[hv], outputs=[read_v]),
+      Operator(opcode=_OP.IF, inputs=[cond, hv, hw],
+               options=tflite.IfOptionsT(thenSubgraphIndex=1,
+                                         elseSubgraphIndex=2)),
+      Operator(opcode=_OP.ADD, inputs=[read_w, read_v], outputs=[out]),
+    ])
+    model = bytes(
+      Model(subgraphs=[main, then_branch, else_branch,
+                       _init_subgraph("v", "w")]).build())
+
+    result = reorder_ops.reorder(model, ["read_variable"])
+    self.assertEqual(_labels(result)[3:6], [
+      "READ_VARIABLE->read_w",
+      "READ_VARIABLE->read_v",
+      "IF",
+    ])
+
+  def test_subgraph_called_with_different_variables(self):
+    """A subgraph given different variables in one input raises ValueError.
+
+    Two IFs share their branches, but pass v and w in the same input, so
+    which variable the branch input refers to is not fixed.
+    """
+    branch_handle = _resource("branch_handle")
+    branch = Subgraph(inputs=[branch_handle])
+    hv = _resource("hv")
+    hw = _resource("hw")
+    cond = Tensor(shape=(), dtype=tflite.TensorType.BOOL, name="cond")
+    options = tflite.IfOptionsT(thenSubgraphIndex=1, elseSubgraphIndex=1)
+    main = Subgraph(inputs=[cond], operators=[
+      _var_handle(hv, "v"),
+      _var_handle(hw, "w"),
+      Operator(opcode=_OP.IF, inputs=[cond, hv], options=options),
+      Operator(opcode=_OP.IF, inputs=[cond, hw], options=options),
+    ])
+    model = bytes(Model(subgraphs=[main, branch]).build())
+    with self.assertRaisesRegex(ValueError, "more than one variable"):
+      reorder_ops.reorder(model, ["read_variable"])
 
 
 def _f32(name, shape):
