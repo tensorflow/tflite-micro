@@ -74,6 +74,7 @@ pybind_extension(
         "//tensorflow/lite/micro:micro_utils",
         "//tensorflow/lite/micro:op_resolvers",
         "//tensorflow/lite/micro:recording_allocators",
+        "//tensorflow/lite/micro/kernels:micro_ops",
         "//tensorflow/lite/micro/schema:schema_fbs",
         "//third_party/py/numpy:headers",
     ],
@@ -110,6 +111,23 @@ tflm_py_test(
         "//tensorflow/lite/micro/testing:generate_test_models_lib",
         "//third_party/py/numpy",
         "//third_party/tensorflow/lite/python:lite",
+    ],
+)
+
+tflm_py_test(
+    name = "decode_custom_test",
+    srcs = ["decode_custom_test.py"],
+    tags = [
+        "noasan",
+        "nomsan",  # Python doesn't like these symbols in _runtime.so
+        "noubsan",
+    ],
+    target_compatible_with = INCOMPATIBLE_WITH_WINDOWS,
+    deps = [
+        ":runtime",
+        "//tensorflow/lite/micro/python:schema_py",
+        "//tensorflow/lite/micro/tools:model_editor",
+        "//third_party/py/numpy",
     ],
 )
 

@@ -17,6 +17,10 @@ limitations under the License.
 
 #include <Python.h>
 
+#include <memory>
+#include <string>
+#include <vector>
+
 #include "python/tflite_micro/python_ops_resolver.h"
 #include "tensorflow/lite/micro/micro_allocator.h"
 #include "tensorflow/lite/micro/micro_context.h"
@@ -36,13 +40,17 @@ enum InterpreterConfig {
   kPreserveAllTensors = 1,
 };
 
+// Defined in interpreter_wrapper.cc.
+class PythonDecodeRegistrations;
+
 class InterpreterWrapper {
  public:
   InterpreterWrapper(
       PyObject* model_data, const std::vector<std::string>& registerers_by_name,
       size_t arena_size, int num_resource_variables,
       InterpreterConfig config = InterpreterConfig::kAllocationRecording,
-      size_t alt_decompression_memory_size = 0);
+      size_t alt_decompression_memory_size = 0,
+      PyObject* decode_custom_registrations = nullptr);
   ~InterpreterWrapper();
 
   void PrintAllocations();
@@ -62,6 +70,18 @@ class InterpreterWrapper {
   std::unique_ptr<uint8_t[]> alt_decompression_memory_;
   tflite::MicroContext::AlternateMemoryRegion alt_decompression_region_;
   tflite::PythonOpsResolver python_ops_resolver_;
+  // The DECODE operator custom registrations, backed by Python
+  // Interpreter.DecodeState subclasses. Must outlive `interpreter_`, for two
+  // reasons:
+  //  1. `interpreter_` keeps a pointer to the registration array this owns
+  //     (see MicroInterpreter::SetCustomDecodeRegistrations), and calls into
+  //     it while preparing the DECODE operators.
+  //  2. This owns the C++ DecodeState objects, each of which owns a Python
+  //     DecodeState instance. `interpreter_` holds pointers to them, and calls
+  //     them on every invocation.
+  // The destructor deletes `interpreter_` in its body, so it is gone before
+  // this member is destroyed.
+  std::unique_ptr<PythonDecodeRegistrations> decode_registrations_;
   tflite::MicroInterpreter* interpreter_;
 };
 
