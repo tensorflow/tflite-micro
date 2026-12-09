@@ -35,12 +35,17 @@ with model_editor.
 How it works:
   The operators of a subgraph are walked in their original order and
   appended to a new operator list. An operator of a kind named for
-  reordering, with exactly one output, is not appended when it is reached.
-  Instead it is held as "pending", keyed by its output tensor. When a later
-  operator reads that tensor, the pending operator is appended just before
-  it. Pending operators can feed other pending operators, so this is done
-  recursively. Pending operators left at the end of the subgraph are
-  appended last.
+  reordering, with at least one output, is not appended when it is reached.
+  Instead it is held as "pending", keyed by each of its output tensors.
+  When a later operator reads any of those tensors, the pending operator is
+  appended just before it, so an operator with several outputs is placed
+  before the first reader of any of them. Pending operators can feed other
+  pending operators, so this is done recursively. Pending operators left at
+  the end of the subgraph are appended last.
+
+  Naming CUSTOM moves every custom operator, such as DECODE. IF, WHILE,
+  CALL_ONCE and ASSIGN_VARIABLE cannot be named: they may assign variables,
+  so they are never moved.
 
   Moving an operator later is only safe if it reads nothing that changes in
   between. The only state an operator can read that another operator
@@ -187,20 +192,28 @@ class _Context:
     self._subgraph_modified_vars[subgraph_index] |= handles
 
   def add_pending_op(self, op: model_editor.Operator) -> None:
-    """Hold an operator back until something reads its output."""
-    assert len(op.outputs) == 1
-    key = op.outputs[0]
+    """Hold an operator back until something reads any of its outputs.
+
+    The operator is recorded under each of its output tensors, so a read
+    of any one of them finds it.
+    """
+    assert op.outputs
     pending = self._pending_ops[self.subgraph_index(op)]
-    # A tensor has a single producer, so it can't already be pending.
-    assert key not in pending
-    pending[key] = op
+    for key in op.outputs:
+      # A tensor has a single producer, so it can't already be pending.
+      assert key not in pending
+      pending[key] = op
 
   def remove_pending_op(self, op: model_editor.Operator) -> None:
-    """Stop holding an operator, before it is placed."""
-    key = op.outputs[0]
+    """Stop holding an operator, before it is placed.
+
+    Its entries for all its outputs are removed, so reads of its other
+    outputs no longer find it.
+    """
     pending = self._pending_ops[self.subgraph_index(op)]
-    assert pending[key] is op
-    del pending[key]
+    for key in op.outputs:
+      assert pending[key] is op
+      del pending[key]
 
   def get_pending_op(
       self, tensor: Optional[model_editor.Tensor],
@@ -213,16 +226,21 @@ class _Context:
 
   def pending_ops(
       self, subgraph_index: _SubgraphIndex) -> List[model_editor.Operator]:
-    """Return a subgraph's pending operators, in the order they were held."""
-    # A copy, so the caller can remove operators while iterating.
-    return list(self._pending_ops[subgraph_index].values())
+    """Return a subgraph's pending operators, in the order they were held.
+
+    Each operator is returned once, though it is recorded under each of
+    its outputs.
+    """
+    # dict.fromkeys() drops repeats, keeping the first of each in order.
+    # It is a copy, so the caller can remove operators while iterating.
+    return list(dict.fromkeys(self._pending_ops[subgraph_index].values()))
 
   def get_pending_read_var_ops_by_handle(
       self, var_handle_id: _VarHandleId,
       subgraph_index: _SubgraphIndex) -> List[model_editor.Operator]:
     """Return a subgraph's pending READ_VARIABLE operators of a variable."""
     result: List[model_editor.Operator] = []
-    for op in self._pending_ops[subgraph_index].values():
+    for op in self.pending_ops(subgraph_index):
       if op.opcode != tflite.BuiltinOperator.READ_VARIABLE:
         continue
       # inputs[0] is the resource tensor of the variable read
@@ -233,10 +251,10 @@ class _Context:
   def can_be_pending_op(self, op: model_editor.Operator) -> bool:
     """Return whether an operator is to be reordered.
 
-    Only an operator with a single output can be pending, as it is placed
-    when that output is first read.
+    An operator with no outputs can't be pending, as it is placed when one
+    of its outputs is first read.
     """
-    return op.opcode in self._ops_to_reorder and len(op.outputs) == 1
+    return op.opcode in self._ops_to_reorder and len(op.outputs) > 0
 
   def create_var_handle(
       self, container_name: Optional[str], resource_name: str,
@@ -549,11 +567,22 @@ def _process_subgraph(context: _Context,
   return var_handles
 
 
+# Operators that may assign variables. _process_operator() handles them
+# itself and never holds them back, so naming one would do nothing.
+_NEVER_MOVED = frozenset([
+    tflite.BuiltinOperator.ASSIGN_VARIABLE,
+    tflite.BuiltinOperator.CALL_ONCE,
+    tflite.BuiltinOperator.IF,
+    tflite.BuiltinOperator.WHILE,
+])
+
+
 def _op_names_to_values(op_names: List[str]) -> List[int]:
   """Convert operator names to BuiltinOperator values, ignoring case.
 
   Raises:
-    ValueError: If a name is not a builtin operator.
+    ValueError: If a name is not a builtin operator, or names an operator
+      that is never moved.
   """
   op_values = []
   builtin_operators = vars(tflite.BuiltinOperator)
@@ -561,8 +590,9 @@ def _op_names_to_values(op_names: List[str]) -> List[int]:
     value = builtin_operators.get(name.upper())
     if value is None:
       raise ValueError(f'unknown operator: {name}')
-    else:
-      op_values.append(value)
+    if value in _NEVER_MOVED:
+      raise ValueError(f'operator cannot be reordered: {name}')
+    op_values.append(value)
   return op_values
 
 
@@ -572,17 +602,19 @@ def reorder_model(model: model_editor.Model,
   """Reorder the named operators of a model in place.
 
   Each operator of a named kind is moved later in its subgraph, to just
-  before the first operator that reads its output. Operators are never
-  moved past an operator that changes what they read.
+  before the first operator that reads any of its outputs. Operators are
+  never moved past an operator that changes what they read.
 
   Args:
     model: The model, as model_editor.read() returns it.
     op_names: Names of the BuiltinOperator kinds to reorder, such as
-      'dequantize' (case insensitive).
+      'dequantize' (case insensitive). 'custom' names every custom
+      operator.
     debug: Whether to print each subgraph as it is reordered.
 
   Raises:
-    ValueError: If a name is not a builtin operator.
+    ValueError: If a name is not a builtin operator, or is one of IF,
+      WHILE, CALL_ONCE and ASSIGN_VARIABLE, which are never moved.
   """
   context = _Context(model, _op_names_to_values(op_names), debug)
   # Subgraph 0 is the main subgraph; the others are reached through the
@@ -620,7 +652,8 @@ def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
       default=[],
       # Split the comma separated list, dropping empty names.
       type=lambda s: [name for name in s.split(',') if name],
-      help='comma separated names of operators to reorder (case insensitive)')
+      help='comma separated names of operators to reorder (case '
+      'insensitive); "custom" names every custom operator')
   parser.add_argument('--debug',
                       action='store_true',
                       help='enable debugging output')
