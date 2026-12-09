@@ -23,7 +23,7 @@ def _xtensa_toolchain_impl(rctx):
 
     if not tools_dir:
         env_base = rctx.os.environ.get("XTENSA_BASE", "")
-        tools_version = rctx.os.environ.get("XTENSA_TOOLS_VERSION", "RI-2022.9-linux")
+        tools_version = rctx.os.environ.get("XTENSA_TOOLS_VERSION", "RJ-2026.6-linux")
         if env_base:
             candidate = env_base + "/tools/" + tools_version + "/XtensaTools"
             if rctx.path(candidate).exists:

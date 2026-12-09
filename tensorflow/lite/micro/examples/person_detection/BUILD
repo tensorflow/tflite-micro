@@ -104,6 +104,7 @@ tflm_cc_test(
         "cortex_m4",
         "cortex_m55",
         "xtensa_hifi3z",
+        "xtensa_hifi4",
         "xtensa_hifi5",
     ]
 ]
