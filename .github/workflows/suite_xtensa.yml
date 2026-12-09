@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 env:
-  XTENSA_TOOLS_VERSION: RI-2022.9-linux
+  XTENSA_TOOLS_VERSION: RJ-2026.6-linux
 
 jobs:
   # --- Basic Jobs ---
@@ -34,6 +34,8 @@ jobs:
         include:
           - core: hifi5
             name: HiFi 5
+          - core: hifi4
+            name: HiFi 4
           - core: hifi3z
             name: HiFi 3z
           - core: fusion_f1
@@ -41,7 +43,7 @@ jobs:
           - core: vision_p6
             name: Vision P6
     container:
-      image: ghcr.io/tflm-bot/xtensa:0.2
+      image: ghcr.io/tflm-bot/xtensa:0.3
       credentials:
         username: tflm-bot
         password: ${{ secrets.tflm-bot-token }}
@@ -68,7 +70,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     container:
-      image: ghcr.io/tflm-bot/xtensa:0.2
+      image: ghcr.io/tflm-bot/xtensa:0.3
       credentials:
         username: tflm-bot
         password: ${{ secrets.tflm-bot-token }}
@@ -97,7 +99,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     container:
-      image: ghcr.io/tflm-bot/xtensa:0.2
+      image: ghcr.io/tflm-bot/xtensa:0.3
       credentials:
         username: tflm-bot
         password: ${{ secrets.tflm-bot-token }}
@@ -114,12 +116,34 @@ jobs:
           cd ..
           tflite-micro/tensorflow/lite/micro/tools/ci_build/test_xtensa_hifi5.sh tflite-micro/
 
+  hifi4_unit_tests:
+    if: inputs.scope == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/tflm-bot/xtensa:0.3
+      credentials:
+        username: tflm-bot
+        password: ${{ secrets.tflm-bot-token }}
+      options: --init
+    name: Hifi4 Unit Tests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.trigger-sha }}
+          allow-unsafe-pr-checkout: true
+      - run: rm -rf .git
+      - name: Hifi4 Unit Tests
+        run: |
+          cd ..
+          tflite-micro/tensorflow/lite/micro/tools/ci_build/test_xtensa_hifi4.sh tflite-micro/ EXTERNAL
+
   hifi_3z_unit_tests:
     if: inputs.scope == 'all'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     container:
-      image: ghcr.io/tflm-bot/xtensa:0.2
+      image: ghcr.io/tflm-bot/xtensa:0.3
       credentials:
         username: tflm-bot
         password: ${{ secrets.tflm-bot-token }}
@@ -141,7 +165,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     container:
-      image: ghcr.io/tflm-bot/xtensa:0.2
+      image: ghcr.io/tflm-bot/xtensa:0.3
       credentials:
         username: tflm-bot
         password: ${{ secrets.tflm-bot-token }}
