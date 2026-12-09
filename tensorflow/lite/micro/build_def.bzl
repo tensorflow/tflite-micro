@@ -73,6 +73,10 @@ def tflm_defines():
             "XTENSA=1",
             "HIFI4=1",
         ],
+        "//tensorflow/lite/micro/kernels:xtensa_hifi_4_default": [
+            "XTENSA=1",
+            "HIFI4=1",
+        ],
         "//tensorflow/lite/micro/kernels:xtensa_hifi_5_default": [
             "XTENSA=1",
             "HIFI5=1",

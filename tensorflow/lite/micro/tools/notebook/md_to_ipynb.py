@@ -13,8 +13,8 @@
 # limitations under the License.
 """Converts a markdown notebook to a Jupyter .ipynb file.
 
-The markdown uses the jupytext format, or the part of it that the tutorial
-needs. This script reads the format itself, without jupytext. The rules:
+The markdown uses the jupytext format, or the part of it that the notebooks
+need. This script reads the format itself, without jupytext. The rules:
 
   - The file may open with a YAML header between "---" lines. Its "jupyter"
     mapping becomes the notebook metadata, without the "jupytext" entry.

@@ -291,6 +291,33 @@ class TestFileFormat(unittest.TestCase):
     fb = model.build()
     self.assertEqual(tflite.ModelT.InitFromPackedBuf(fb, 0).version, 4)
 
+  def test_build_aligns_buffer_data(self):
+    """Buffer data starts at a multiple of 16 bytes, as the schema asks."""
+    # Odd sizes and names misalign whatever the builder writes after them.
+    tensors = [
+      Tensor(
+        shape=(n,),
+        dtype=tflite.TensorType.INT8,
+        data=np.arange(n, dtype=np.int8),
+        name="t" * n,
+      )
+      for n in (1, 3, 5, 7, 17)
+    ]
+    model = Model(
+      subgraphs=[Subgraph(tensors=tensors)],
+      metadata={"m": b"\x01\x02\x03"},
+    )
+    for fb in (model.build(), model_editor.read(bytes(model.build())).build()):
+      root = tflite.Model.GetRootAs(fb)
+      starts = []
+      for i in range(root.BuffersLength()):
+        buf = root.Buffers(i)
+        if buf.DataLength():
+          # Field offset 4 is the vtable slot of Buffer.data.
+          starts.append(buf._tab.Vector(buf._tab.Offset(4)))
+      self.assertEqual(len(starts), 6)
+      self.assertEqual([s % 16 for s in starts], [0] * len(starts))
+
 
 class TestOperatorIndex(unittest.TestCase):
   """Test that read() and build() set Operator.index."""
@@ -878,6 +905,22 @@ class TestReadModifyWrite(unittest.TestCase):
     self.assertEqual(model3.metadata["original"], b"modified_metadata")
     self.assertEqual(model3.metadata["new_key"], b"new_value")
 
+  def test_metadata_stored_once(self):
+    """Building a read model stores each metadata value once."""
+    buffers = len(model_editor.read(self.fb).buffers)
+    model = model_editor.read(self.fb)
+    model.metadata["original"] = b"modified_metadata"
+    rebuilt = model_editor.read(model.build())
+    self.assertEqual(len(rebuilt.buffers), buffers)
+    self.assertEqual(rebuilt.metadata["original"], b"modified_metadata")
+
+  def test_deleted_metadata_leaves_no_data(self):
+    """Deleting a read metadata entry drops its value from the model."""
+    model = model_editor.read(self.fb)
+    del model.metadata["original"]
+    fb = bytes(model.build())
+    self.assertNotIn(b"metadata", fb)
+
 
 class TestSubgraphInputsOutputs(unittest.TestCase):
   """Test subgraph inputs and outputs are set correctly."""
@@ -1337,6 +1380,21 @@ class TestReadEdgeCases(unittest.TestCase):
     # Verify normal tensor shape is preserved
     self.assertEqual(model.subgraphs[0].tensors[1].shape, (1, 4))
 
+  def test_read_shape_is_python_ints(self):
+    """Verify a read tensor's shape has Python ints, not numpy integers."""
+    weights = model_editor.Tensor(
+      shape=(2, 3),
+      dtype=tflite.TensorType.INT8,
+      data=np.zeros((2, 3), dtype=np.int8),
+    )
+    model = model_editor.Model(
+      subgraphs=[model_editor.Subgraph(tensors=[weights])]
+    )
+
+    shape = model_editor.read(model.build()).subgraphs[0].tensors[0].shape
+
+    self.assertEqual(repr(shape), "(2, 3)")
+
   def test_read_operator_with_empty_inputs(self):
     """Verify read() handles operators with None inputs/outputs.
 
@@ -1431,6 +1489,22 @@ class TestReadEdgeCases(unittest.TestCase):
     self.assertEqual(len(model.subgraphs[0].operators), 1)
     self.assertEqual(len(model.subgraphs[0].operators[0].inputs), 1)
     self.assertEqual(model.subgraphs[0].operators[0].outputs, [])
+
+  def test_read_absent_vectors(self):
+    """read() takes an absent vector as empty, as the C++ object API
+    leaves out empty vectors."""
+    model_t = tflite.ModelT()
+    model_t.version = 3
+    model_t.subgraphs = [tflite.SubGraphT()]
+    model = model_editor.read(_pack_model(model_t))
+    self.assertEqual(len(model.buffers), 0)
+    self.assertEqual(model.operator_codes, [])
+    self.assertEqual(model.subgraphs[0].tensors, [])
+    self.assertEqual(model.subgraphs[0].operators, [])
+
+    # A model with no subgraphs at all.
+    model_t.subgraphs = None
+    self.assertEqual(model_editor.read(_pack_model(model_t)).subgraphs, [])
 
   def test_int64_tensor(self):
     """Verify INT64 tensors are correctly handled."""

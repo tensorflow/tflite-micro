@@ -282,6 +282,7 @@ tflm_kernel_cc_library(
         "mul.cc",
         "mul_common.cc",
         "neg.cc",
+        "neg_common.cc",
         "pack.cc",
         "pad.cc",
         "pad_common.cc",
@@ -354,6 +355,7 @@ tflm_kernel_cc_library(
         "maximum_minimum.h",
         "micro_ops.h",
         "mul.h",
+        "neg.h",
         "pad.h",
         "pooling.h",
         "prelu.h",
@@ -373,6 +375,7 @@ tflm_kernel_cc_library(
         ":xtensa_fusion_f1_default": XTENSA_HDRS,
         ":xtensa_hifi_3_default": XTENSA_HDRS,
         ":xtensa_hifi_3z_default": XTENSA_HDRS,
+        ":xtensa_hifi_4_default": XTENSA_HDRS,
         ":xtensa_hifi_5_default": XTENSA_HDRS,
         ":xtensa_vision_p6_default": XTENSA_HDRS,
         "//conditions:default": [],
@@ -387,6 +390,7 @@ tflm_kernel_cc_library(
         ":xtensa_fusion_f1_default": XTENSA_SRCS,
         ":xtensa_hifi_3_default": XTENSA_SRCS,
         ":xtensa_hifi_3z_default": XTENSA_SRCS,
+        ":xtensa_hifi_4_default": XTENSA_SRCS,
         ":xtensa_hifi_5_default": XTENSA_SRCS,
         ":xtensa_vision_p6_default": XTENSA_SRCS,
     },
@@ -441,6 +445,7 @@ tflm_kernel_cc_library(
         ":xtensa_fusion_f1_default": [":xtensa_nnlib_hifi4_dep"],
         ":xtensa_hifi_3_default": [":xtensa_nnlib_hifi4_dep"],
         ":xtensa_hifi_3z_default": [":xtensa_nnlib_hifi4_dep"],
+        ":xtensa_hifi_4_default": [":xtensa_nnlib_hifi4_dep"],
         ":xtensa_hifi_5_default": [":xtensa_nnlib_hifi5_dep"],
         ":xtensa_vision_p6_default": [":xtensa_vision_p6_dep"],
         "//conditions:default": [],
@@ -1716,6 +1721,7 @@ tflm_platform_test_suite(
         "cortex_m55",
         "hexagon",
         "xtensa_hifi3z",
+        "xtensa_hifi4",
         "xtensa_hifi5",
     ],
     smoke_profiles = [
@@ -1723,6 +1729,7 @@ tflm_platform_test_suite(
         "cortex_m0",
         "xtensa_fusion_f1",
         "xtensa_hifi3z",
+        "xtensa_hifi4",
         "xtensa_hifi5",
         "xtensa_vision_p6",
     ],
@@ -1748,6 +1755,7 @@ string_flag(
         "xtensa_fusion_f1",
         "xtensa_hifi_3",
         "xtensa_hifi_3z",
+        "xtensa_hifi_4",
         "xtensa_hifi_5",
         "xtensa_vision_p6",
         "hexagon",
@@ -1840,6 +1848,14 @@ config_setting(
     name = "xtensa_hifi_3z_default",
     flag_values = {
         ":optimized_kernels": "xtensa_hifi_3z",
+    },
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "xtensa_hifi_4_default",
+    flag_values = {
+        ":optimized_kernels": "xtensa_hifi_4",
     },
     visibility = ["//visibility:public"],
 )

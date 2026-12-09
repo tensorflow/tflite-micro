@@ -838,6 +838,7 @@ tflm_platform_test_suite(
         "cortex_m4",
         "cortex_m55",
         "xtensa_hifi3z",
+        "xtensa_hifi4",
         "xtensa_hifi5",
     ],
     smoke_profiles = [
@@ -846,6 +847,7 @@ tflm_platform_test_suite(
         "hexagon",
         "xtensa_fusion_f1",
         "xtensa_hifi3z",
+        "xtensa_hifi4",
         "xtensa_hifi5",
         "xtensa_vision_p6",
     ],

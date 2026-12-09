@@ -29,8 +29,9 @@ BAZEL_FLAGS="--config=_ci_base"
 export LD_LIBRARY_PATH="/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
 
 # Ensure Xtensa tools are on PATH if installed in the standard container path
-if [ -d "/opt/xtensa/XtDevTools/install/tools/RI-2022.9-linux/XtensaTools/bin" ]; then
-  export PATH="/opt/xtensa/XtDevTools/install/tools/RI-2022.9-linux/XtensaTools/bin:${PATH}"
+XTENSA_TOOLS_VERSION="${XTENSA_TOOLS_VERSION:-RJ-2026.6-linux}"
+if [ -d "/opt/xtensa/XtDevTools/install/tools/${XTENSA_TOOLS_VERSION}/XtensaTools/bin" ]; then
+  export PATH="/opt/xtensa/XtDevTools/install/tools/${XTENSA_TOOLS_VERSION}/XtensaTools/bin:${PATH}"
 fi
 
 # Ensure Bazel server shuts down cleanly when run inside ephemeral containers
@@ -45,6 +46,16 @@ if [[ "${TARGET_CORE}" == "hifi5" || "${TARGET_CORE}" == "all" ]]; then
     //tensorflow/lite/micro/kernels:kernel_xtensa_hifi5_smoke_tests
     //tensorflow/lite/micro/examples/person_detection:person_detection_test_xtensa_hifi5
     //tensorflow/lite/micro/integration_tests/seanet:seanet_xtensa_hifi5_tests
+  )
+fi
+
+if [[ "${TARGET_CORE}" == "hifi4" || "${TARGET_CORE}" == "all" ]]; then
+  TARGETS+=(
+    //tensorflow/lite/micro/tools/toolchains/xtensa:smoke_test_xtensa_hifi4
+    //tensorflow/lite/micro:core_xtensa_hifi4_smoke_tests
+    //tensorflow/lite/micro/kernels:kernel_xtensa_hifi4_smoke_tests
+    //tensorflow/lite/micro/examples/person_detection:person_detection_test_xtensa_hifi4
+    //tensorflow/lite/micro/integration_tests/seanet:seanet_xtensa_hifi4_tests
   )
 fi
 

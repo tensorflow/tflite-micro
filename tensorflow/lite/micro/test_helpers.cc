@@ -1451,6 +1451,24 @@ const Model* BuildSimpleMockModelWithNullInputsOutputs() {
   return model;
 }
 
+const Model* BuildModelWithoutSubgraphInputsOutputs() {
+  using flatbuffers::Offset;
+  static ModelBuilderInstance<256> builder_instance;
+  flatbuffers::FlatBufferBuilder* builder = &builder_instance.GetBuilder();
+  builder->Clear();
+
+  const Offset<Buffer> buffers[] = {CreateBuffer(*builder)};
+  const Offset<Tensor> tensors[] = {tflite::CreateTensor(*builder)};
+  const Offset<SubGraph> subgraphs[] = {
+      CreateSubGraph(*builder, builder->CreateVector(tensors, 1)),
+  };
+  const Offset<Model> model_offset = CreateModel(
+      *builder, 0, /*operator_codes=*/0, builder->CreateVector(subgraphs, 1),
+      /*description=*/0, builder->CreateVector(buffers, 1));
+  FinishModelBuffer(*builder, model_offset);
+  return flatbuffers::GetRoot<Model>(builder->GetBufferPointer());
+}
+
 const Model* BuildNoOpModelWithTensorShape(
     const std::initializer_list<int32_t>& shape) {
   using flatbuffers::Offset;
@@ -1793,6 +1811,14 @@ const Model* GetSimpleModelWithNullInputsAndOutputs() {
   static Model* model = nullptr;
   if (!model) {
     model = const_cast<Model*>(BuildSimpleMockModelWithNullInputsOutputs());
+  }
+  return model;
+}
+
+const Model* GetModelWithoutSubgraphInputsOutputs() {
+  static Model* model = nullptr;
+  if (!model) {
+    model = const_cast<Model*>(BuildModelWithoutSubgraphInputsOutputs());
   }
   return model;
 }

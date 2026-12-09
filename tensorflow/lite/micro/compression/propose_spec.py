@@ -337,8 +337,7 @@ def _analyze(
     tensor=tensor.index,
     name=_display_name(tensor),
     type_name=tensor_type.name(tensor.dtype),
-    # Coerce possible numpy scalars so the dimensions render as plain ints.
-    shape=[int(d) for d in tensor.shape],
+    shape=list(tensor.shape),
   )
 
   # Other tensors sharing this buffer, where the converter deduplicated

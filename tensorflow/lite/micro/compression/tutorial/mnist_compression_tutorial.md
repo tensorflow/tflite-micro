@@ -2,8 +2,9 @@
 # This markdown file is the source of truth for this tutorial. The paired
 # mnist_compression_tutorial.ipynb is generated from it, because Google Colab
 # can only open .ipynb files. After editing this file, regenerate the notebook
-# by running the bazel target :ipynb.update and commit both files. The bazel
-# test :ipynb_test fails if the two files are out of sync.
+# by running the bazel target :mnist_compression_tutorial_ipynb_update and
+# commit both files. The bazel test :mnist_compression_tutorial_ipynb_test
+# fails if the two files are out of sync.
 #
 # Notes for editors (this file is in the jupytext markdown format):
 # - Code cells are ```python fenced blocks; everything else is markdown.
@@ -762,7 +763,7 @@ This requires some understanding of TFLite's model structure.
 ```python
 # Import TFLM compression module
 from tflite_micro import compression
-from tflite_micro.tensorflow.lite.micro.python import schema_py_generated as schema_fb
+from tflite_micro import schema
 
 def find_weight_tensor_for_layer(model_bytes, layer_name):
     """Find weight tensor for a specific layer by following the operation graph.
@@ -772,7 +773,7 @@ def find_weight_tensor_for_layer(model_bytes, layer_name):
     2. Following the operation's inputs to find the weight tensor
     """
     buf = bytearray(model_bytes)
-    model = schema_fb.Model.GetRootAsModel(buf, 0)
+    model = schema.Model.GetRootAsModel(buf, 0)
     subgraph = model.Subgraphs(0)
     
     # Find the operation for this layer

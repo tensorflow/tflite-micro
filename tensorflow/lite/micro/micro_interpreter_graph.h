@@ -115,10 +115,16 @@ class MicroInterpreterGraph : public MicroGraph {
   int current_subgraph_index_;
   uint32_t current_operator_index_;
   MicroResourceVariables* resource_variables_;
-  MicroProfilerInterface* profiler_ = nullptr;
   const flatbuffers::Vector<flatbuffers::Offset<SubGraph>>* subgraphs_ =
       nullptr;  // Initialized as nullptr to prevent any possible issues
                 // related to accessing uninitialized memory.
+
+  // ifdef here to avoid unused variable conflict between xtensa clang10
+  // and attempting to use [[maybe-unused]] on a private class member
+  // with x86 g++11 compilers.
+#if !defined(TF_LITE_STRIP_ERROR_STRINGS)
+  MicroProfilerInterface* profiler_;  // initialized by constructor
+#endif
 
   TF_LITE_REMOVE_VIRTUAL_DELETE
 };

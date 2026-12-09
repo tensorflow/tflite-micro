@@ -15,7 +15,7 @@
 import json
 import unittest
 
-from tflite_micro.tensorflow.lite.micro.compression.tutorial import md_to_ipynb
+from tflite_micro.tensorflow.lite.micro.tools.notebook import md_to_ipynb
 
 
 def _convert(*lines):

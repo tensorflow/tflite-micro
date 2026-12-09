@@ -259,6 +259,17 @@ TFLM_PLATFORM_CONFIGS = {
         "parents": ["//tensorflow/lite/micro/tools/toolchains/xtensa:hifi3z_platform"],
         "runner": "//tensorflow/lite/micro/tools/toolchains/xtensa:run_hifi3z",
     },
+    "xtensa_hifi4": {
+        "baremetal": True,
+        "default_timeout": "long",
+        "flags": [
+            "--//tensorflow/lite/micro/kernels:optimized_kernels=xtensa_hifi_4",
+            "--//tensorflow/lite/micro/kernels:xtensa_nnlib_hifi4_dep=@nnlib_hifi4//:nnlib_hifi4",
+        ],
+        "mode": "test",
+        "parents": ["//tensorflow/lite/micro/tools/toolchains/xtensa:hifi4_platform"],
+        "runner": "//tensorflow/lite/micro/tools/toolchains/xtensa:run_hifi4",
+    },
     "xtensa_hifi5": {
         "baremetal": True,
         "default_timeout": "long",

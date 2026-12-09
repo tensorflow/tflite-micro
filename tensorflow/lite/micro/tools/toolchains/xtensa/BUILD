@@ -34,19 +34,23 @@ package(
 CORES = {
     "fusion_f1": {
         "arch_def": "-DHIFI3",
-        "core": "P29A_FusionF1",
+        "core": "XRC_FusionF1_All_cache",
     },
     "hifi3z": {
         "arch_def": "-DHIFI3",
-        "core": "P29A_HiFi3z",
+        "core": "hifi3z_ss_spfpu_7",
+    },
+    "hifi4": {
+        "arch_def": "-DHIFI4",
+        "core": "hifi4_ss_spfpu_7",
     },
     "hifi5": {
         "arch_def": "-DHIFI5",
-        "core": "PRD_H5_RDO_07_01_2022",
+        "core": "hifi5s_ss_sphpdpfpu_nn7",
     },
     "vision_p6": {
         "arch_def": "-DVISION_P6",
-        "core": "P29A_VP6",
+        "core": "visionp6_ao_bm",
     },
 }
 

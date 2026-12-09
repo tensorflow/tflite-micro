@@ -16,6 +16,7 @@
 Provides a clean API for creating, reading, and modifying TFLite models.
 """
 
+import collections
 import copy
 from dataclasses import dataclass
 from typing import Optional, Union, List
@@ -30,6 +31,9 @@ from tflite_micro.tensorflow.lite.micro.tools import tensor_type
 # finished .tflite flatbuffer. Loaders such as the TfLite interpreter
 # verify it before reading the model.
 _TFLITE_FILE_IDENTIFIER = b"TFL3"
+
+# The alignment schema.fbs declares for Buffer.data with force_align.
+_BUFFER_DATA_ALIGNMENT = 16
 
 
 class _BufferList(list):
@@ -189,8 +193,12 @@ class Tensor:
 
   @property
   def shape(self) -> tuple:
-    """Tensor shape as tuple."""
-    return tuple(self._fb.shape) if self._fb.shape is not None else ()
+    """Tensor shape as a tuple of ints."""
+    # A read model's TensorT stores the shape as a numpy array, whose
+    # elements are numpy integers.
+    if self._fb.shape is None:
+      return ()
+    return tuple(int(d) for d in self._fb.shape)
 
   @shape.setter
   def shape(self, value):
@@ -715,6 +723,8 @@ class Model:
     self.buffers = buffers if buffers is not None else _BufferList()
     self.operator_codes = operator_codes if operator_codes is not None else []
     self.metadata = metadata if metadata is not None else {}
+    # The buffer each metadata value was read from, by name
+    self._metadata_buffers = {}
 
     # Set description if provided (overrides _fb value)
     if description is not None:
@@ -830,26 +840,29 @@ def read(buffer: bytes) -> Model:
   # Create Model wrapping the ModelT; all fields preserved in _fb
   model = Model(_fb=fb_model)
 
+  # An absent vector reads as None. Treat it as empty, as other readers
+  # do: the C++ object API leaves out empty vectors when it packs.
+
   # Create all buffers first (so tensors can reference them)
-  for i, fb_buf in enumerate(fb_model.buffers):
+  for i, fb_buf in enumerate(fb_model.buffers or []):
     buf_data = bytes(fb_buf.data) if fb_buf.data is not None else b''
     buf = Buffer(data=buf_data, index=i)
     model.buffers.append(buf)
 
   # Read operator codes
-  for fb_opcode in fb_model.operatorCodes:
+  for fb_opcode in fb_model.operatorCodes or []:
     # Create OperatorCode wrapping the OperatorCodeT; all fields preserved in _fb
     opcode = OperatorCode(_fb=fb_opcode)
     model.operator_codes.append(opcode)
 
   # Read subgraphs
-  for sg_idx, fb_sg in enumerate(fb_model.subgraphs):
+  for sg_idx, fb_sg in enumerate(fb_model.subgraphs or []):
     # Create Subgraph wrapping the SubGraphT; all fields preserved in _fb
     sg = Subgraph(_fb=fb_sg)
     sg._index = sg_idx
 
     # Read tensors
-    for tensor_idx, fb_tensor in enumerate(fb_sg.tensors):
+    for tensor_idx, fb_tensor in enumerate(fb_sg.tensors or []):
       # Resolve buffer reference
       # Buffer 0 is the empty buffer (TFLite convention), so treat it as None
       buf = None if fb_tensor.buffer == 0 else model.buffers[fb_tensor.buffer]
@@ -879,7 +892,7 @@ def read(buffer: bytes) -> Model:
       sg.tensors.append(tensor)
 
     # Read operators
-    for op_idx, fb_op in enumerate(fb_sg.operators):
+    for op_idx, fb_op in enumerate(fb_sg.operators or []):
       # Get operator code info
       opcode_obj = model.operator_codes[fb_op.opcodeIndex]
 
@@ -926,6 +939,7 @@ def read(buffer: bytes) -> Model:
       value = bytes(buffer.data) if buffer.data is not None else b''
 
       model.metadata[name] = value
+      model._metadata_buffers[name] = model.buffers[entry.buffer]
 
   return model
 
@@ -949,6 +963,37 @@ def _resolve_tensors(tensors: List[Tensor], indices) -> List[Tensor]:
       raise ValueError(f"invalid tensor index {i}.")
     resolved.append(tensors[i])
   return resolved
+
+
+class _AlignedBufferT(tflite.BufferT):
+  """Internal: a BufferT that packs its data at the schema's alignment.
+
+  The Python code flatc generates ignores force_align, and starts the
+  data vector with an alignment of 1. This Pack() starts it with
+  _BUFFER_DATA_ALIGNMENT instead.
+  """
+
+  def __init__(self, data: bytes):
+    super().__init__()
+    self.data = bytes(data)
+
+  def Pack(self, builder):
+    # Leave out empty data, as the C++ object API does.
+    data = None
+    if self.data:
+      n = len(self.data)
+      builder.StartVector(1, n, _BUFFER_DATA_ALIGNMENT)
+      # Copy the data in one slice, as Builder.CreateByteVector() does,
+      # rather than one byte at a time as the generated Pack() does.
+      builder.head = builder.Head() - n
+      builder.Bytes[builder.Head() : builder.Head() + n] = self.data
+      data = builder.EndVector()
+    tflite.BufferStart(builder)
+    if data is not None:
+      tflite.BufferAddData(builder, data)
+    tflite.BufferAddOffset(builder, self.offset)
+    tflite.BufferAddSize(builder, self.size)
+    return tflite.BufferEnd(builder)
 
 
 class _ModelCompiler:
@@ -976,15 +1021,11 @@ class _ModelCompiler:
     # If model.buffers exists (from read()), preserve those buffers
     if self.model.buffers:
       for buf in self.model.buffers:
-        fb_buf = tflite.BufferT()
-        fb_buf.data = list(buf.data) if buf.data else []
-        self._buffers.append(fb_buf)
+        self._buffers.append(_AlignedBufferT(buf.data))
         self._buffer_map[id(buf)] = buf.index
     else:
       # Creating model from scratch: initialize buffer 0 as empty (TFLite convention)
-      empty_buffer = tflite.BufferT()
-      empty_buffer.data = []
-      self._buffers = [empty_buffer]
+      self._buffers = [_AlignedBufferT(b"")]
       # Note: buffer 0 should not be in _buffer_map since tensors without data use it
 
     # Auto-collect and register operator codes
@@ -1108,9 +1149,7 @@ class _ModelCompiler:
       buf_id = id(tensor.buffer)
       if buf_id not in self._buffer_map:
         # First time seeing this buffer, add it
-        fb_buf = tflite.BufferT()
-        fb_buf.data = list(tensor.buffer.data)
-        self._buffers.append(fb_buf)
+        self._buffers.append(_AlignedBufferT(tensor.buffer.data))
         buf_index = len(self._buffers) - 1
         self._buffer_map[buf_id] = buf_index
         tensor.buffer.index = buf_index
@@ -1136,16 +1175,30 @@ class _ModelCompiler:
 
   def _compile_metadata(self):
     """Compile metadata, creating buffers for metadata values."""
+    # Write a value back to the buffer it was read from, rather than
+    # leave a stale copy there, and empty the buffer of a deleted name.
+    read_from = {
+      name: self._buffer_map[id(buf)]
+      for name, buf in self.model._metadata_buffers.items()
+      if id(buf) in self._buffer_map
+    }
+    owners = collections.Counter(read_from.values())
+    read_from = {n: i for n, i in read_from.items() if owners[i] == 1}
+    for name, index in read_from.items():
+      if name not in self.model.metadata:
+        self._buffers[index] = _AlignedBufferT(b"")
+
     if not self.model.metadata:
       return []
 
     metadata_entries = []
     for name, value in self.model.metadata.items():
-      # Create buffer for metadata value
-      buf = tflite.BufferT()
-      buf.data = list(value) if isinstance(value, bytes) else list(value)
-      self._buffers.append(buf)
-      buf_index = len(self._buffers) - 1
+      if name in read_from:
+        buf_index = read_from[name]
+        self._buffers[buf_index] = _AlignedBufferT(value)
+      else:
+        self._buffers.append(_AlignedBufferT(value))
+        buf_index = len(self._buffers) - 1
 
       # Create metadata entry
       entry = tflite.MetadataT()

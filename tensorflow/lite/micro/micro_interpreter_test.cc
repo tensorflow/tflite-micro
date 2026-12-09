@@ -503,6 +503,23 @@ TEST(MicroInterpreterTest, TestInterpreterNullInputsAndOutputs) {
   EXPECT_EQ(kTfLiteOk, interpreter.Invoke());
 }
 
+TEST(MicroInterpreterTest, TestInterpreterWithoutSubgraphInputsOutputs) {
+  tflite::testing::TestingOpResolver op_resolver;
+  constexpr size_t allocator_buffer_size = 2000;
+  uint8_t allocator_buffer[allocator_buffer_size];
+  tflite::MicroInterpreter interpreter(
+      tflite::testing::GetModelWithoutSubgraphInputsOutputs(), op_resolver,
+      allocator_buffer, allocator_buffer_size);
+
+  ASSERT_EQ(kTfLiteOk, interpreter.AllocateTensors());
+  EXPECT_EQ(static_cast<size_t>(0), interpreter.inputs_size());
+  EXPECT_EQ(static_cast<size_t>(0), interpreter.outputs_size());
+  EXPECT_EQ(static_cast<flatbuffers::uoffset_t>(0),
+            interpreter.inputs().size());
+  EXPECT_EQ(static_cast<flatbuffers::uoffset_t>(0),
+            interpreter.outputs().size());
+}
+
 // This test is disabled from Bluepill platform because it requires more SRAM
 // than what our Bluepill simulation platform specifies.
 TEST(MicroInterpreterTest, TestArenaUsedBytes) {

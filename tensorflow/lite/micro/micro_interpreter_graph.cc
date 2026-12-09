@@ -82,11 +82,14 @@ MicroInterpreterGraph::MicroInterpreterGraph(
       allocator_(allocator),
       current_subgraph_index_(0),
       current_operator_index_(0),
-      resource_variables_(resource_variables),
-      profiler_(profiler) {
+      resource_variables_(resource_variables) {
   if (model != nullptr) {
     subgraphs_ = model->subgraphs();
   }
+
+#if !defined(TF_LITE_STRIP_ERROR_STRINGS)
+  profiler_ = profiler;
+#endif
 }
 
 MicroInterpreterGraph::~MicroInterpreterGraph() {}
@@ -364,7 +367,9 @@ void MicroInterpreterGraph::SetSubgraphAllocations(
 }
 
 size_t MicroInterpreterGraph::NumSubgraphInputs(int subgraph_idx) {
-  return model_->subgraphs()->Get(subgraph_idx)->inputs()->size();
+  return model_->subgraphs()->Get(subgraph_idx)->inputs() == nullptr
+             ? 0
+             : model_->subgraphs()->Get(subgraph_idx)->inputs()->size();
 }
 
 TfLiteEvalTensor* MicroInterpreterGraph::GetSubgraphInput(int subgraph_idx,

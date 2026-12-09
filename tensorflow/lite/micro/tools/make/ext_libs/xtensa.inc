@@ -133,7 +133,6 @@ else ifeq ($(TARGET_ARCH), $(filter $(TARGET_ARCH), hifi3 hifi4))
   
   ifeq ($(TARGET_ARCH), hifi4)
     EXCLUDED_NNLIB_SRCS += \
-      $(NNLIB_PATH)/algo/kernels/activations/hifi4/xa_nn_activations_asym8_asym8.c \
       $(NNLIB_PATH)/algo/kernels/norm/hifi4/xa_nn_norm3D_16.c
   endif
 
@@ -166,7 +165,9 @@ else ifeq ($(TARGET_ARCH), vision_p6)
     -DXI_ERROR_LEVEL=XI_ERROR_LEVEL_NO_ERROR \
     -DCNNRT_PERF_LEVEL=CNNRT_PERF_LEVEL_NONE \
     -DINCLUDE_XI_CNN \
-    -Wno-shadow
+    -Wno-shadow \
+    -Wno-unused-but-set-variable \
+    -Wno-unused-but-set-parameter
 
   CCFLAGS += $(PLATFORM_FLAGS)
   CXXFLAGS += $(PLATFORM_FLAGS)
