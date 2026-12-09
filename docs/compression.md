@@ -42,7 +42,7 @@ Per-channel quantized tensor support is available for:
 
 * X86
 * XTENSA
-  * P6_VISION, HIFI_MINI, HIFI3, HIFI4, HIFI5
+  * P6_VISION, HIFI3, HIFI4, HIFI5
 
 # Model and Metadata Schema for Compression
 

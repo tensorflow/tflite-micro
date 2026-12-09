@@ -83,15 +83,7 @@ TfLiteStatus XtensaEvalFullyConnectedQuantizedInt8(
 
 #endif  // !defined(VISION_P6)
 
-#if defined(HIFIMINI)
-  FullyConnectedEvalHifimini(FullyConnectedParamsQuantized(data),
-                             tflite::micro::GetTensorShape(input),
-                             tflite::micro::GetTensorData<int8_t>(input),
-                             tflite::micro::GetTensorShape(filter), filter_data,
-                             tflite::micro::GetTensorShape(bias), bias_data,
-                             tflite::micro::GetTensorShape(output),
-                             tflite::micro::GetTensorData<int8_t>(output));
-#elif defined(HIFI3) || defined(HIFI4) || defined(HIFI5) || defined(HIFI_IQ)
+#if defined(HIFI3) || defined(HIFI4) || defined(HIFI5) || defined(HIFI_IQ)
   const RuntimeShape& output_shape = tflite::micro::GetTensorShape(output);
   const int num_batches =
       FlatSizeSkipDim(output_shape, output_shape.DimensionsCount() - 1);

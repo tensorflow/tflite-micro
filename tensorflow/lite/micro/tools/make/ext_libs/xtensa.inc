@@ -1,14 +1,5 @@
 
-ifeq ($(TARGET_ARCH), hifimini)
-  FFT_PATH := $(MAKEFILE_DIR)/downloads/hifi_fft
-  INCLUDES += -I$(FFT_PATH)/
-
-  THIRD_PARTY_KERNEL_CC_SRCS += \
-    $(shell find $(FFT_PATH)/hifi2_fft -name "*.c")
-  THIRD_PARTY_CC_HDRS += \
-    $(shell find $(FFT_PATH)/hifi2_fft -name "*.h")
-
-else ifeq ($(TARGET_ARCH), hifi5)
+ifeq ($(TARGET_ARCH), hifi5)
   DOWNLOAD_RESULT := $(shell $(MAKEFILE_DIR)/ext_libs/xtensa_download.sh ${DOWNLOADS_DIR} hifi5 $(TENSORFLOW_ROOT))
   ifneq ($(DOWNLOAD_RESULT), SUCCESS)
     $(error Something went wrong with the xtensa download: $(DOWNLOAD_RESULT))
