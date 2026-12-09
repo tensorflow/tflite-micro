@@ -2228,7 +2228,6 @@ class TestLegacyOperatorCodes(unittest.TestCase):
       for op in model_t.subgraphs[0].operators
     ]
 
-  @unittest.expectedFailure
   def test_read_resolves_deprecated_code(self):
     model = model_editor.read(self._legacy_model())
     self.assertEqual(
@@ -2236,14 +2235,31 @@ class TestLegacyOperatorCodes(unittest.TestCase):
       [tflite.BuiltinOperator.FULLY_CONNECTED, tflite.BuiltinOperator.SOFTMAX],
     )
 
-  @unittest.expectedFailure
   def test_round_trip_keeps_codes_distinct(self):
     """Each operator keeps its builtin code through read() and build()."""
     fb = self._legacy_model()
     rebuilt = model_editor.read(fb).build()
     self.assertEqual(self._builtin_codes(rebuilt), self._builtin_codes(fb))
 
-  @unittest.expectedFailure
+  def test_read_resolves_code_above_placeholder(self):
+    """A code too large for deprecated_builtin_code reads from
+    builtin_code, not as the placeholder."""
+    model = Model(
+      subgraphs=[
+        Subgraph(operators=[Operator(opcode=tflite.BuiltinOperator.DILATE)])
+      ]
+    )
+    model = model_editor.read(model.build())
+    self.assertEqual(
+      model.subgraphs[0].operators[0].opcode, tflite.BuiltinOperator.DILATE
+    )
+
+  def test_set_builtin_code_replaces_deprecated_code(self):
+    model = model_editor.read(self._legacy_model())
+    code = model.operator_codes[0]
+    code.builtin_code = tflite.BuiltinOperator.ADD
+    self.assertEqual(code.builtin_code, tflite.BuiltinOperator.ADD)
+
   def test_new_code_fills_deprecated_field(self):
     """A built code fills both fields, as the converter does, so readers
     of either field agree."""
