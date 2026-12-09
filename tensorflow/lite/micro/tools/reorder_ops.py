@@ -44,11 +44,20 @@ How it works:
 
   Moving an operator later is only safe if it reads nothing that changes in
   between. The only state an operator can read that another operator
-  writes, other than through tensors, is a resource variable. So a pending
+  writes, other than through tensors, is a resource variable. Custom
+  operators, such as DECODE, are taken to be benign: they are assumed not
+  to assign variables or call subgraphs. So a pending
   READ_VARIABLE is appended before any operator that assigns its variable:
   an ASSIGN_VARIABLE, or a CALL_ONCE, IF or WHILE whose called subgraphs
   assign it. Called subgraphs are processed, once each, when the operator
   calling them is reached, to learn which variables they assign.
+
+  In a valid model a variable is assigned before it is first read: by an
+  ASSIGN_VARIABLE earlier in the same subgraph, or in the init subgraph of
+  a CALL_ONCE that comes before the read. Operators only ever move later,
+  so a READ_VARIABLE never moves ahead of the assignment that initializes
+  its variable. Only later assignments, which update the variable, can
+  hold a read back.
 
   A variable is identified by the container and shared name of the
   VAR_HANDLE operators that create its resource tensors, so VAR_HANDLE
@@ -480,14 +489,12 @@ def _process_operator(context: _Context) -> _VarHandles:
     return _process_operator_while(context)
   elif op.opcode == tflite.BuiltinOperator.CALL_ONCE:
     return _process_operator_call_once(context)
-  elif op.opcode == tflite.BuiltinOperator.CUSTOM:
-    # A custom operator could have effects not visible here, such as
-    # assigning variables, so moving operators around it isn't known safe.
-    raise ValueError('Custom operators not supported')
   elif context.can_be_pending_op(op):
     context.add_pending_op(op)
   else:
     # Any other operator: place it, after the pending operators it reads.
+    # This includes custom operators, such as DECODE, which are taken to
+    # be benign: to have no effect beyond writing their outputs.
     _process_pending_ops(context)
 
   return set()
@@ -575,8 +582,7 @@ def reorder_model(model: model_editor.Model,
     debug: Whether to print each subgraph as it is reordered.
 
   Raises:
-    ValueError: If a name is not a builtin operator, or the model has a
-      custom operator.
+    ValueError: If a name is not a builtin operator.
   """
   context = _Context(model, _op_names_to_values(op_names), debug)
   # Subgraph 0 is the main subgraph; the others are reached through the
