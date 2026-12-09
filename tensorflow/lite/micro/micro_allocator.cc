@@ -49,6 +49,8 @@ constexpr size_t kMaxScratchBuffersPerOp = 12;
 constexpr int kUnassignedScratchBufferRequestIndex = -1;
 
 constexpr char kLegacyCompressionMetadataName[] = "COMPRESSION_METADATA";
+constexpr size_t kLegacyCompressionMetadataNameLength =
+    sizeof(kLegacyCompressionMetadataName) - 1;
 
 const TfLiteIntArray kZeroLengthIntArray = {};
 
@@ -59,9 +61,13 @@ bool HasLegacyCompressionMetadata(const Model& model) {
   }
   for (size_t i = 0; i < metadata_vector->size(); ++i) {
     const auto* metadata = metadata_vector->Get(i);
-    if (metadata != nullptr && metadata->name() != nullptr &&
-        std::strcmp(metadata->name()->c_str(),
-                    kLegacyCompressionMetadataName) == 0) {
+    if (metadata == nullptr || metadata->name() == nullptr) {
+      continue;
+    }
+    const auto* name = metadata->name();
+    if (name->size() == kLegacyCompressionMetadataNameLength &&
+        std::memcmp(name->data(), kLegacyCompressionMetadataName,
+                    kLegacyCompressionMetadataNameLength) == 0) {
       return true;
     }
   }
