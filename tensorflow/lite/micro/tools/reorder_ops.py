@@ -47,36 +47,59 @@ How it works:
   CALL_ONCE and ASSIGN_VARIABLE cannot be named: they may assign variables,
   so they are never moved.
 
-  Moving an operator later is only safe if it reads nothing that changes in
-  between. The only state an operator can read that another operator
-  writes, other than through tensors, is a resource variable. Custom
-  operators, such as DECODE, are taken to be benign: they are assumed not
-  to assign variables or call subgraphs. So a pending READ_VARIABLE is
-  appended before any operator that assigns its variable: an
-  ASSIGN_VARIABLE, or a CALL_ONCE, IF or WHILE whose called subgraphs
-  assign it. Called subgraphs are processed, once each, when the operator
-  calling them is reached, to learn which variables they assign.
+State:
+  Moving an operator later is only safe if no operator it moves past
+  writes what it reads, or reads or writes what it writes. Tensors carry
+  most data, and are handled above. Two other kinds of state are tracked:
 
-  In a valid model a variable is assigned before it is first read: by an
-  ASSIGN_VARIABLE earlier in the same subgraph, or in the init subgraph of
-  a CALL_ONCE that comes before the read. Operators only ever move later,
-  so a READ_VARIABLE never moves ahead of the assignment that initializes
-  its variable. Only later assignments, which update the variable, can
-  hold a read back.
+  Resource variables, which READ_VARIABLE reads and ASSIGN_VARIABLE writes.
+  A CALL_ONCE, IF or WHILE writes the resource variables that the
+  subgraphs it calls write. Called subgraphs are processed, once each, when
+  the operator calling them is reached, to learn which they write.
 
-  A variable is identified by the container and shared name of the
-  VAR_HANDLE operators that create its resource tensors, so VAR_HANDLE
+  Variable tensors, marked is_variable, which hold state such as that of
+  SVDF and LSTM. An operator using one is taken to both read and write it
+  in place. Tensors are unique to each subgraph, and IF and WHILE copy
+  tensors to and from the subgraphs they call, so each variable tensor is
+  state of its own subgraph.
+
+  When an operator is reached, the pending operators it would conflict
+  with are placed before it, in their original order. Custom operators,
+  such as DECODE, are taken to be benign: they are assumed to use no
+  resource variables and call no subgraphs.
+
+  In a valid model a resource variable is assigned before it is first
+  read: by an ASSIGN_VARIABLE earlier in the same subgraph, or in the init
+  subgraph of a CALL_ONCE that comes before the read. Operators only ever
+  move later, so a READ_VARIABLE never moves ahead of the assignment that
+  initializes its variable. Only later assignments, which update the
+  variable, can hold a read back.
+
+Resource variables:
+  A resource variable is identified by the container and shared name of
+  the VAR_HANDLE operators that create its resource tensors, so VAR_HANDLE
   operators in different subgraphs can refer to the same variable. As in
-  the TFLM runtime, a missing name is the same as an empty one. A resource
-  tensor passed to an IF or WHILE refers to the same variable in the called
-  subgraphs, and an IF or WHILE output refers to a variable when the called
-  subgraphs pass it through. A resource tensor of any other origin refers
-  to an unknown variable, which is handled cautiously: a read of an unknown
+  the TFLM runtime, a missing name is the same as an empty one.
+
+  Before any reordering, every resource tensor is matched to a variable by
+  following the copies TFLM makes for IF and WHILE: from an IF's inputs to
+  its branches' inputs, and from the branch outputs back to the IF's
+  outputs; from a WHILE's inputs to its outputs and its cond inputs, and
+  from its outputs to the body and cond inputs and back from the body
+  outputs. A resource tensor that receives copies of more than one
+  variable, or of a resource tensor of any other origin, refers to an
+  unknown variable. That is handled cautiously: a read of an unknown
   variable is held back by any assignment, and an assignment to an unknown
   variable holds back every read.
 
+Limits:
   Only subgraph 0 and the subgraphs its operators call, directly or not,
   are reordered.
+
+  A model with an offline memory plan, in OfflineMemoryAllocation
+  metadata, is rejected: the plan lets tensors share memory based on when
+  they are alive in the original operator order, and reordering changes
+  that.
 
 Memory:
   Moving an operator later keeps its input tensors alive longer. When those
@@ -88,7 +111,19 @@ Memory:
 
 import argparse
 from pathlib import Path
-from typing import Dict, FrozenSet, Iterator, List, Optional, Set, Tuple
+from typing import (
+  Dict,
+  FrozenSet,
+  Iterable,
+  Iterator,
+  List,
+  Optional,
+  Set,
+  Tuple,
+  Type,
+  TypeVar,
+  Union,
+)
 
 from tflite_micro.tensorflow.lite.micro.python import (
   schema_py_generated as tflite,
@@ -98,32 +133,39 @@ from tflite_micro.tensorflow.lite.micro.tools import model_editor
 _Op = tflite.BuiltinOperator
 
 # A small integer naming one resource variable, assigned in the order
-# variables are first seen.
+# VAR_HANDLE operators are found, subgraph by subgraph.
 _VarId = int
-# A set of variables, such as the variables a subgraph assigns.
-_VarIds = Set[_VarId]
-_SubgraphIndex = int
 
-# Stands, in a set of assigned variables, for a variable that is not known:
-# every read may read it.
+# Stands for a resource variable that is not known. A read of it may read
+# any resource variable, and an assignment to it may assign any.
 _ANY_VAR: _VarId = -1
 
-# Operators that may assign variables. _process_operator() handles them
-# itself and never holds them back, so naming one would do nothing.
-_NEVER_MOVED = frozenset([
+# What an operator reads or writes besides tensors: resource variables, as
+# _VarIds, and variable tensors, as the Tensors themselves.
+_StateKey = Union[_VarId, model_editor.Tensor]
+_State = Set[_StateKey]
+
+_SubgraphIndex = int
+
+# A builtin options class, such as tflite.IfOptionsT.
+_OptionsT = TypeVar('_OptionsT')
+
+# The metadata of an offline memory plan, as TFLM names it.
+_OFFLINE_PLAN_METADATA = 'OfflineMemoryAllocation'
+
+# Operators that may assign variables. _process_operator() never holds
+# them back, so naming one would do nothing.
+_NEVER_MOVED = frozenset(
+  [
     _Op.ASSIGN_VARIABLE,
     _Op.CALL_ONCE,
     _Op.IF,
     _Op.WHILE,
-])
+  ]
+)
 
 
-def _describe(op: model_editor.Operator) -> str:
-  """Name an operator in an error message."""
-  return f'{op.opcode_name} operator #{op.index}'
-
-
-def _variable_name(value) -> bytes:
+def _variable_name(value: Union[str, bytes, None]) -> bytes:
   """Normalize a VAR_HANDLE container or shared name.
 
   A name read from a model is bytes, one set in Python may be str, and an
@@ -136,46 +178,64 @@ def _variable_name(value) -> bytes:
   return bytes(value)
 
 
-def _options(op: model_editor.Operator, options_type: type):
-  """Return an operator's builtin options, checking their type.
+def _is_resource(tensor: Optional[model_editor.Tensor]) -> bool:
+  return tensor is not None and tensor.dtype == tflite.TensorType.RESOURCE
 
-  Raises:
-    ValueError: If the operator lacks options of that type.
+
+def _overlap(a: _State, b: _State) -> bool:
+  """Return whether two sets of state may share an element.
+
+  _ANY_VAR may be any resource variable, so it overlaps any resource
+  variable, but not a variable tensor.
   """
-  options = op.options
-  if not isinstance(options, options_type):
-    raise ValueError(f'{_describe(op)} has no {options_type.__name__[:-1]}')
-  return options
+  if a & b:
+    return True
+  if _ANY_VAR in a and any(isinstance(key, int) for key in b):
+    return True
+  if _ANY_VAR in b and any(isinstance(key, int) for key in a):
+    return True
+  return False
 
 
-def _resource_input(op: model_editor.Operator) -> model_editor.Tensor:
-  """Return inputs[0] of a READ_VARIABLE or ASSIGN_VARIABLE operator.
+class _Access:
+  """The state an operator reads and writes, besides its tensors."""
 
-  Raises:
-    ValueError: If the operator lacks that input.
-  """
-  if not op.inputs or op.inputs[0] is None:
-    raise ValueError(f'{_describe(op)} has no resource input')
-  return op.inputs[0]
+  def __init__(self, reads: _State, writes: _State) -> None:
+    self.reads = reads
+    self.writes = writes
+
+  def __bool__(self) -> bool:
+    return bool(self.reads or self.writes)
+
+  def conflicts(self, other: '_Access') -> bool:
+    """Return whether the order of two operators with these accesses matters.
+
+    It matters when either writes what the other reads or writes.
+    """
+    return _overlap(self.writes, other.reads | other.writes) or _overlap(
+      other.writes, self.reads | self.writes
+    )
+
+  def resource_writes(self) -> Set[_VarId]:
+    """Return the resource variables written, the part a caller sees."""
+    return {key for key in self.writes if isinstance(key, int)}
 
 
 class _Context:
   """The state of one reordering pass over a model.
 
   The context holds the reordered operator list of each subgraph, the
-  pending operators which may still be relocated, and what is known about
-  resource variables.
+  pending operators which may still be relocated, and the variable each
+  resource tensor refers to.
 
-  Operators and tensors are keyed by object identity. The model editor
-  gives each subgraph its own tensor objects, so a tensor also identifies
-  its subgraph.
+  Operators and tensors are keyed by object identity. Tensors are unique
+  to each subgraph, so a tensor also identifies its subgraph.
   """
 
-  def __init__(self,
-               model: model_editor.Model,
-               ops: FrozenSet[int],
-               debug: bool = False) -> None:
-    """Initialize the context.
+  def __init__(
+    self, model: model_editor.Model, ops: FrozenSet[int], debug: bool = False
+  ) -> None:
+    """Initialize the context, and match resource tensors to variables.
 
     Args:
       model: The model to reorder. Its subgraphs are changed in place.
@@ -183,7 +243,8 @@ class _Context:
       debug: Whether to print each subgraph as it is reordered.
 
     Raises:
-      ValueError: If a tensor has more than one producer in a subgraph.
+      ValueError: If a tensor has more than one producer in a subgraph, or
+        a VAR_HANDLE, IF or WHILE operator lacks its options.
     """
     self.model = model
     self.debug = debug
@@ -191,55 +252,203 @@ class _Context:
     num_subgraphs = len(model.subgraphs)
     # The new operator list of each subgraph, built up in order.
     self._reordered: List[List[model_editor.Operator]] = [
-        [] for _ in range(num_subgraphs)
+      [] for _ in range(num_subgraphs)
     ]
+    # For counting moved operators: the highest original position placed
+    # so far in each subgraph, and how many operators were placed after an
+    # operator that originally came after them.
+    self._max_placed: List[int] = [-1] * num_subgraphs
+    self._moved: List[int] = [0] * num_subgraphs
     # Subgraphs being processed, to catch a subgraph that calls itself.
     self._in_progress: Set[_SubgraphIndex] = set()
-    # The variables each processed subgraph assigns, including through the
-    # subgraphs it calls, by subgraph index.
-    self._assigned_vars: Dict[_SubgraphIndex, _VarIds] = {}
+    # The resource variables each processed subgraph writes, including
+    # through the subgraphs it calls, by subgraph index.
+    self._writes: Dict[_SubgraphIndex, Set[_VarId]] = {}
     # { output_tensor : pending operator } of each subgraph. Dicts keep
     # insertion order, so this is also the order operators were held.
     self._pending: List[Dict[model_editor.Tensor, model_editor.Operator]] = [
-        {} for _ in range(num_subgraphs)
+      {} for _ in range(num_subgraphs)
     ]
-    # Operators don't know their subgraph, so record it for each.
+    # The pending operators that access state, with their accesses, in the
+    # order they were held. Kept apart so that checking for conflicts
+    # scans only these.
+    self._pending_access: List[Dict[model_editor.Operator, _Access]] = [
+      {} for _ in range(num_subgraphs)
+    ]
+    # Operators don't know their subgraph or original position, so record
+    # them for each.
     self._subgraph_of_op: Dict[model_editor.Operator, _SubgraphIndex] = {}
+    self._position_of_op: Dict[model_editor.Operator, int] = {}
     for subgraph_index, subgraph in enumerate(model.subgraphs):
       produced: Set[model_editor.Tensor] = set()
-      for op in subgraph.operators:
+      for position, op in enumerate(subgraph.operators):
         self._subgraph_of_op[op] = subgraph_index
+        self._position_of_op[op] = position
         for tensor in op.outputs:
           if tensor in produced:
-            raise ValueError(f'tensor {tensor.name!r} has more than one '
-                             f'producer in subgraph {subgraph_index}')
+            raise ValueError(
+              f'tensor {tensor.name!r} has more than one '
+              f'producer in subgraph {subgraph_index}'
+            )
           produced.add(tensor)
-    # { (container, shared_name) : variable } and { resource_tensor :
-    # variable }; a resource tensor missing from the latter refers to an
-    # unknown variable.
-    self._vars_by_name: Dict[Tuple[bytes, bytes], _VarId] = {}
-    self._vars_by_tensor: Dict[model_editor.Tensor, _VarId] = {}
+    # The (container, shared_name) of each resource variable, by _VarId.
+    self._var_names: List[Tuple[bytes, bytes]] = []
+    self._var_of_tensor = self._resolve_variables()
+
+  def describe(self, op: model_editor.Operator) -> str:
+    """Name an operator in a message, by its original position."""
+    return (
+      f'{op.opcode_name} operator #{self._position_of_op[op]} '
+      f'of subgraph {self.subgraph_index(op)}'
+    )
 
   def subgraph_index(self, op: model_editor.Operator) -> _SubgraphIndex:
     """Return the index of the subgraph an operator belongs to."""
     return self._subgraph_of_op[op]
 
+  def options(
+    self, op: model_editor.Operator, options_type: Type[_OptionsT]
+  ) -> _OptionsT:
+    """Return an operator's builtin options, checking their type.
+
+    Raises:
+      ValueError: If the operator lacks options of that type.
+    """
+    options = op.options
+    if not isinstance(options, options_type):
+      raise ValueError(
+        f'{self.describe(op)} has no {options_type.__name__[:-1]}'
+      )
+    return options
+
+  # Resource variables
+
+  def _resolve_variables(self) -> Dict[model_editor.Tensor, _VarId]:
+    """Match each resource tensor of the model to the variable it refers to.
+
+    VAR_HANDLE outputs refer to the variable they name. Other resource
+    tensors get their variable from the tensors TFLM copies into them for
+    IF and WHILE, found by repeating until nothing changes. A tensor that
+    receives more than one variable, or receives none, refers to
+    _ANY_VAR.
+
+    Returns:
+      { resource_tensor : variable }
+    """
+    var_ids: Dict[Tuple[bytes, bytes], _VarId] = {}
+    resolved: Dict[model_editor.Tensor, _VarId] = {}
+    # (source, destination) of each tensor copy IF and WHILE make.
+    copies: List[Tuple[Optional[model_editor.Tensor], model_editor.Tensor]] = []
+    subgraphs = self.model.subgraphs
+    for subgraph in subgraphs:
+      for op in subgraph.operators:
+        if op.opcode == _Op.VAR_HANDLE:
+          options = self.options(op, tflite.VarHandleOptionsT)
+          key = (
+            _variable_name(options.container),
+            _variable_name(options.sharedName),
+          )
+          if key not in var_ids:
+            var_ids[key] = len(self._var_names)
+            self._var_names.append(key)
+          for tensor in op.outputs:
+            resolved[tensor] = var_ids[key]
+        elif op.opcode == _Op.IF:
+          options = self.options(op, tflite.IfOptionsT)
+          for index in (options.thenSubgraphIndex, options.elseSubgraphIndex):
+            branch = subgraphs[index]
+            # inputs[0] is the condition; the rest go to the branch.
+            copies += zip(op.inputs[1:], branch.inputs)
+            copies += zip(branch.outputs, op.outputs)
+        elif op.opcode == _Op.WHILE:
+          options = self.options(op, tflite.WhileOptionsT)
+          cond = subgraphs[options.condSubgraphIndex]
+          body = subgraphs[options.bodySubgraphIndex]
+          copies += zip(op.inputs, cond.inputs)
+          copies += zip(op.inputs, op.outputs)
+          copies += zip(op.outputs, body.inputs)
+          copies += zip(body.outputs, op.outputs)
+          copies += zip(op.outputs, cond.inputs)
+    resource_copies: List[Tuple[model_editor.Tensor, model_editor.Tensor]] = [
+      (source, destination)
+      for source, destination in copies
+      if source is not None and _is_resource(source)
+    ]
+
+    # A resource tensor neither a VAR_HANDLE creates nor a copy fills, such
+    # as an input of subgraph 0, refers to an unknown variable.
+    destinations = {destination for _, destination in resource_copies}
+    for tensor in model_editor.iter_tensors(self.model):
+      if (
+        _is_resource(tensor)
+        and tensor not in resolved
+        and tensor not in destinations
+      ):
+        resolved[tensor] = _ANY_VAR
+
+    # Carry variables along the copies until nothing changes. A tensor
+    # only goes from no variable, to one, to _ANY_VAR, so this ends.
+    changed = True
+    while changed:
+      changed = False
+      for source, destination in resource_copies:
+        source_var = resolved.get(source)
+        if source_var is None:
+          continue
+        destination_var = resolved.get(destination)
+        if destination_var is None:
+          merged = source_var
+        elif destination_var == source_var:
+          merged = destination_var
+        else:
+          merged = _ANY_VAR
+        if merged != destination_var:
+          resolved[destination] = merged
+          changed = True
+    return resolved
+
+  def var_of(self, resource_tensor: Optional[model_editor.Tensor]) -> _VarId:
+    """Return the variable a resource tensor refers to, or _ANY_VAR."""
+    if resource_tensor is None:
+      return _ANY_VAR
+    return self._var_of_tensor.get(resource_tensor, _ANY_VAR)
+
+  def state_label(self, key: _StateKey) -> str:
+    """Name a resource variable or variable tensor, for debugging output."""
+    if isinstance(key, model_editor.Tensor):
+      return f'tensor {key.name}'
+    if key == _ANY_VAR:
+      return '<unknown>'
+    container, shared_name = self._var_names[key]
+    name = shared_name.decode('utf-8', errors='replace')
+    if container:
+      name = f"{container.decode('utf-8', errors='replace')}/{name}"
+    return name
+
   # The reordered operator lists, and processing state
 
   def append(self, op: model_editor.Operator) -> None:
     """Place an operator next in its subgraph's new operator list."""
-    self._reordered[self.subgraph_index(op)].append(op)
+    subgraph_index = self.subgraph_index(op)
+    self._reordered[subgraph_index].append(op)
+    position = self._position_of_op[op]
+    if position < self._max_placed[subgraph_index]:
+      # An operator originally after this one was placed before it.
+      self._moved[subgraph_index] += 1
+    else:
+      self._max_placed[subgraph_index] = position
 
   def reordered(
-      self, subgraph_index: _SubgraphIndex) -> List[model_editor.Operator]:
+    self, subgraph_index: _SubgraphIndex
+  ) -> List[model_editor.Operator]:
     return self._reordered[subgraph_index]
 
   def is_processed(self, subgraph_index: _SubgraphIndex) -> bool:
-    return subgraph_index in self._assigned_vars
+    return subgraph_index in self._writes
 
-  def assigned_vars(self, subgraph_index: _SubgraphIndex) -> _VarIds:
-    """Return the variables a processed subgraph assigns."""
-    return self._assigned_vars[subgraph_index]
+  def writes(self, subgraph_index: _SubgraphIndex) -> Set[_VarId]:
+    """Return the resource variables a processed subgraph writes."""
+    return self._writes[subgraph_index]
 
   def start_processing(self, subgraph_index: _SubgraphIndex) -> None:
     """Note that a subgraph is being processed.
@@ -251,16 +460,22 @@ class _Context:
       raise ValueError(f'subgraph {subgraph_index} calls itself')
     self._in_progress.add(subgraph_index)
 
-  def finish_processing(self, subgraph_index: _SubgraphIndex,
-                        assigned: _VarIds) -> None:
-    """Record a processed subgraph and the variables it assigns."""
+  def finish_processing(
+    self, subgraph_index: _SubgraphIndex, writes: Set[_VarId]
+  ) -> None:
+    """Record a processed subgraph and the resource variables it writes."""
     self._in_progress.remove(subgraph_index)
-    self._assigned_vars[subgraph_index] = assigned
+    self._writes[subgraph_index] = writes
+
+  def moved_counts(self) -> Dict[_SubgraphIndex, int]:
+    """Return how many operators moved, for each processed subgraph."""
+    return {index: self._moved[index] for index in sorted(self._writes)}
 
   def unreached_subgraphs(self) -> List[_SubgraphIndex]:
     return [
-        index for index in range(len(self.model.subgraphs))
-        if not self.is_processed(index)
+      index
+      for index in range(len(self.model.subgraphs))
+      if not self.is_processed(index)
     ]
 
   # Pending operators
@@ -273,17 +488,20 @@ class _Context:
     """
     return op.opcode in self._ops_to_reorder and len(op.outputs) > 0
 
-  def add_pending(self, op: model_editor.Operator) -> None:
+  def add_pending(self, op: model_editor.Operator, access: _Access) -> None:
     """Hold an operator back until something reads any of its outputs.
 
     The operator is recorded under each of its output tensors, so a read
     of any one of them finds it.
     """
-    pending = self._pending[self.subgraph_index(op)]
+    subgraph_index = self.subgraph_index(op)
+    pending = self._pending[subgraph_index]
     for tensor in op.outputs:
       # __init__ checked that each tensor has a single producer.
       assert tensor not in pending
       pending[tensor] = op
+    if access:
+      self._pending_access[subgraph_index][op] = access
 
   def remove_pending(self, op: model_editor.Operator) -> None:
     """Stop holding an operator, before it is placed.
@@ -291,18 +509,20 @@ class _Context:
     Its entries for all its outputs are removed, so reads of its other
     outputs no longer find it.
     """
-    pending = self._pending[self.subgraph_index(op)]
+    subgraph_index = self.subgraph_index(op)
+    pending = self._pending[subgraph_index]
     for tensor in op.outputs:
       assert pending[tensor] is op
       del pending[tensor]
+    self._pending_access[subgraph_index].pop(op, None)
 
   def is_pending(self, op: model_editor.Operator) -> bool:
     pending = self._pending[self.subgraph_index(op)]
     return pending.get(op.outputs[0]) is op
 
   def pending_producer(
-      self, tensor: Optional[model_editor.Tensor],
-      subgraph_index: _SubgraphIndex) -> Optional[model_editor.Operator]:
+    self, tensor: Optional[model_editor.Tensor], subgraph_index: _SubgraphIndex
+  ) -> Optional[model_editor.Operator]:
     """Return the pending operator producing a tensor, or None if none is."""
     if tensor is None:
       # an absent optional operator input
@@ -310,69 +530,32 @@ class _Context:
     return self._pending[subgraph_index].get(tensor)
 
   def pending_ops(
-      self, subgraph_index: _SubgraphIndex) -> List[model_editor.Operator]:
-    """Return a subgraph's pending operators, in the order they were held.
+    self, subgraph_index: _SubgraphIndex
+  ) -> List[model_editor.Operator]:
+    """Return a subgraph's pending operators, in their original order.
 
     Each operator is returned once, though it is recorded under each of
-    its outputs. Operators are held in their original order, so this is
-    their original order too.
+    its outputs. Operators are held in their original order.
     """
     # dict.fromkeys() drops repeats, keeping the first of each in order.
     # It is a copy, so the caller can place operators while iterating.
     return list(dict.fromkeys(self._pending[subgraph_index].values()))
 
-  # Resource variables
+  def pending_conflicts(
+    self, op: model_editor.Operator, access: _Access
+  ) -> List[model_editor.Operator]:
+    """Return the pending operators whose order with op matters.
 
-  def create_var(self, container, shared_name,
-                 resource_tensor: model_editor.Tensor) -> None:
-    """Record the resource tensor a VAR_HANDLE operator outputs.
-
-    VAR_HANDLE operators with the same container and shared name refer to
-    the same variable, so they get the same id.
+    They are returned in their original order.
     """
-    key = (_variable_name(container), _variable_name(shared_name))
-    var = self._vars_by_name.setdefault(key, len(self._vars_by_name))
-    self.set_var(resource_tensor, var)
-
-  def var_of(self, resource_tensor: model_editor.Tensor) -> Optional[_VarId]:
-    """Return the variable a resource tensor refers to, or None if unknown."""
-    return self._vars_by_tensor.get(resource_tensor)
-
-  def set_var(self, resource_tensor: model_editor.Tensor,
-              var: _VarId) -> None:
-    """Record the variable a resource tensor refers to.
-
-    Raises:
-      ValueError: If it is already known to refer to another variable, as
-        when a subgraph is called with different variables in one input.
-    """
-    existing = self._vars_by_tensor.get(resource_tensor)
-    if existing is not None and existing != var:
-      raise ValueError(f'resource tensor {resource_tensor.name!r} refers to '
-                       'more than one variable')
-    self._vars_by_tensor[resource_tensor] = var
-
-  def pass_vars(self, sources: List[Optional[model_editor.Tensor]],
-                destinations: List[model_editor.Tensor]) -> None:
-    """Give each destination tensor the variable of its source tensor.
-
-    Used where tensors are passed on unchanged: from an IF or WHILE's
-    inputs to a called subgraph's inputs. Sources and destinations pair
-    up in order, and sources that are not known resource tensors are
-    skipped.
-    """
-    for source, destination in zip(sources, destinations):
-      var = None if source is None else self.var_of(source)
-      if var is not None:
-        self.set_var(destination, var)
-
-  def may_be_assigned(self, read_op: model_editor.Operator,
-                      assigned: _VarIds) -> bool:
-    """Return whether a READ_VARIABLE may read one of assigned variables."""
-    if not assigned:
-      return False
-    var = self.var_of(_resource_input(read_op))
-    return var is None or _ANY_VAR in assigned or var in assigned
+    if not access:
+      return []
+    pending_access = self._pending_access[self.subgraph_index(op)]
+    return [
+      pending
+      for pending, pending_state in pending_access.items()
+      if access.conflicts(pending_state)
+    ]
 
 
 # Placing operators
@@ -388,10 +571,9 @@ def _place(context: _Context, op: model_editor.Operator) -> None:
   """
   subgraph_index = context.subgraph_index(op)
   # Each entry is an operator to place, and its inputs not yet looked at.
-  stack: List[Tuple[model_editor.Operator,
-                    Iterator[Optional[model_editor.Tensor]]]] = [
-                        (op, iter(op.inputs))
-                    ]
+  stack: List[
+    Tuple[model_editor.Operator, Iterator[Optional[model_editor.Tensor]]]
+  ] = [(op, iter(op.inputs))]
   while stack:
     current, inputs = stack[-1]
     for tensor in inputs:
@@ -414,167 +596,160 @@ def _place_pending(context: _Context, op: model_editor.Operator) -> None:
   _place(context, op)
 
 
-def _place_pending_reads(context: _Context, op: model_editor.Operator,
-                         assigned: _VarIds) -> None:
-  """Place the pending reads of variables an operator assigns, before it.
+def _place_all(context: _Context, ops: Iterable[model_editor.Operator]) -> None:
+  """Place pending operators in order, skipping any already placed.
 
-  The reads are placed in their original order, so they still read the
-  values from before op assigns the variables.
+  Placing one can place others it reads, so each is checked first.
   """
-  for pending in context.pending_ops(context.subgraph_index(op)):
-    if (pending.opcode == _Op.READ_VARIABLE and context.is_pending(pending)
-        and context.may_be_assigned(pending, assigned)):
-      _place_pending(context, pending)
+  for op in ops:
+    if context.is_pending(op):
+      _place_pending(context, op)
 
 
 # Processing operators and subgraphs
 
 
-def _process_operator(context: _Context,
-                      op: model_editor.Operator) -> _VarIds:
+def _resource_input(
+  context: _Context, op: model_editor.Operator
+) -> model_editor.Tensor:
+  """Return inputs[0] of a READ_VARIABLE or ASSIGN_VARIABLE operator.
+
+  Raises:
+    ValueError: If the operator lacks that input.
+  """
+  if not op.inputs or op.inputs[0] is None:
+    raise ValueError(f'{context.describe(op)} has no resource input')
+  return op.inputs[0]
+
+
+def _access(
+  context: _Context, op: model_editor.Operator, called_writes: Set[_VarId]
+) -> _Access:
+  """Return the state an operator reads and writes.
+
+  Args:
+    context: The context.
+    op: The operator.
+    called_writes: The resource variables the subgraphs op calls write.
+  """
+  reads: _State = set()
+  writes: _State = set(called_writes)
+  if op.opcode == _Op.READ_VARIABLE:
+    reads.add(context.var_of(_resource_input(context, op)))
+  elif op.opcode == _Op.ASSIGN_VARIABLE:
+    writes.add(context.var_of(_resource_input(context, op)))
+  # An operator may update a variable tensor in place, so take it as both
+  # read and written.
+  for tensor in op.inputs + op.outputs:
+    if tensor is not None and tensor.is_variable:
+      reads.add(tensor)
+      writes.add(tensor)
+  return _Access(reads, writes)
+
+
+def _process_operator(
+  context: _Context, op: model_editor.Operator
+) -> Set[_VarId]:
   """Handle the next operator of its subgraph, in original order.
 
-  Operators that may assign variables are placed now, after the pending
-  reads of those variables. Other operators are held back if they are to
-  be reordered, or else placed now.
+  Any subgraphs the operator calls are processed first. Then the pending
+  operators whose order with it matters are placed, and the operator is
+  held back if it is to be reordered, or else placed now.
 
   Returns:
-    The variables the operator assigns, if any.
+    The resource variables the operator writes, if any.
   """
-  opcode = op.opcode
+  called_writes: Set[_VarId] = set()
+  if op.opcode == _Op.CALL_ONCE:
+    options = context.options(op, tflite.CallOnceOptionsT)
+    called_writes = _process_subgraph(context, options.initSubgraphIndex)
+  elif op.opcode == _Op.IF:
+    options = context.options(op, tflite.IfOptionsT)
+    called_writes = _process_subgraph(
+      context, options.thenSubgraphIndex
+    ) | _process_subgraph(context, options.elseSubgraphIndex)
+  elif op.opcode == _Op.WHILE:
+    options = context.options(op, tflite.WhileOptionsT)
+    called_writes = _process_subgraph(
+      context, options.condSubgraphIndex
+    ) | _process_subgraph(context, options.bodySubgraphIndex)
 
-  if opcode == _Op.ASSIGN_VARIABLE:
-    var = context.var_of(_resource_input(op))
-    assigned = {_ANY_VAR if var is None else var}
-    _place_pending_reads(context, op, assigned)
-    _place(context, op)
-    return assigned
+  access = _access(context, op, called_writes)
+  _place_all(context, context.pending_conflicts(op, access))
 
-  if opcode == _Op.CALL_ONCE:
-    options = _options(op, tflite.CallOnceOptionsT)
-    assigned = _process_subgraph(context, options.initSubgraphIndex)
-    _place_pending_reads(context, op, assigned)
-    _place(context, op)
-    return assigned
-
-  if opcode == _Op.IF:
-    options = _options(op, tflite.IfOptionsT)
-    branches = [
-        context.model.subgraphs[options.thenSubgraphIndex],
-        context.model.subgraphs[options.elseSubgraphIndex],
-    ]
-    # inputs[0] is the condition; the rest are the branch subgraph inputs.
-    for branch in branches:
-      context.pass_vars(op.inputs[1:], branch.inputs)
-    assigned = (_process_subgraph(context, options.thenSubgraphIndex)
-                | _process_subgraph(context, options.elseSubgraphIndex))
-    # An IF output refers to a variable when both branches output it.
-    for index, tensor in enumerate(op.outputs):
-      branch_vars = {
-          context.var_of(branch.outputs[index])
-          for branch in branches
-          if index < len(branch.outputs)
-      }
-      if len(branch_vars) == 1 and None not in branch_vars:
-        context.set_var(tensor, branch_vars.pop())
-    _place_pending_reads(context, op, assigned)
-    _place(context, op)
-    return assigned
-
-  if opcode == _Op.WHILE:
-    options = _options(op, tflite.WhileOptionsT)
-    cond = context.model.subgraphs[options.condSubgraphIndex]
-    body = context.model.subgraphs[options.bodySubgraphIndex]
-    # The WHILE inputs are the inputs of both the cond and body subgraphs.
-    context.pass_vars(op.inputs, cond.inputs)
-    context.pass_vars(op.inputs, body.inputs)
-    assigned = (_process_subgraph(context, options.condSubgraphIndex)
-                | _process_subgraph(context, options.bodySubgraphIndex))
-    # A WHILE output refers to a variable when the body passes the
-    # matching input through, so every iteration has the same variable.
-    for index, tensor in enumerate(op.outputs):
-      if index < len(op.inputs) and index < len(body.outputs):
-        source = op.inputs[index]
-        var = None if source is None else context.var_of(source)
-        if var is not None and context.var_of(body.outputs[index]) == var:
-          context.set_var(tensor, var)
-    _place_pending_reads(context, op, assigned)
-    _place(context, op)
-    return assigned
-
-  if opcode == _Op.VAR_HANDLE:
-    if len(op.outputs) != 1:
-      raise ValueError(f'{_describe(op)} does not have one output')
-    options = _options(op, tflite.VarHandleOptionsT)
-    context.create_var(options.container, options.sharedName, op.outputs[0])
-
-  # Any other operator, including VAR_HANDLE and READ_VARIABLE. This
-  # includes custom operators, such as DECODE, which are taken to be
-  # benign: to have no effect beyond writing their outputs.
+  # This includes custom operators, such as DECODE, which are taken to be
+  # benign: to have no effect beyond their tensors.
   if context.is_to_reorder(op):
-    context.add_pending(op)
+    context.add_pending(op, access)
   else:
     _place(context, op)
-  return set()
+  return access.resource_writes()
 
 
-def _dump_ops(ops: List[model_editor.Operator],
-              subgraph_index: _SubgraphIndex) -> None:
+def _dump_ops(
+  ops: List[model_editor.Operator], subgraph_index: _SubgraphIndex
+) -> None:
   """Print an operator list, for debugging."""
   for index, op in enumerate(ops):
     print(f'op#{index} subgraph#{subgraph_index} {op.opcode_name}')
 
 
-def _process_subgraph(context: _Context,
-                      subgraph_index: _SubgraphIndex) -> _VarIds:
+def _process_subgraph(
+  context: _Context, subgraph_index: _SubgraphIndex
+) -> Set[_VarId]:
   """Reorder a subgraph's operators, and those of the subgraphs it calls.
 
   A subgraph is reordered once; later calls return what was learned the
   first time.
 
   Returns:
-    The variables the subgraph assigns, including through the subgraphs
-    it calls.
+    The resource variables the subgraph writes, including through the
+    subgraphs it calls.
 
   Raises:
     ValueError: If the subgraph calls itself, directly or not.
   """
   if context.is_processed(subgraph_index):
-    return context.assigned_vars(subgraph_index)
+    return context.writes(subgraph_index)
   if context.debug:
     print(f'processing subgraph {subgraph_index}')
   context.start_processing(subgraph_index)
 
-  assigned: _VarIds = set()
+  writes: Set[_VarId] = set()
   subgraph = context.model.subgraphs[subgraph_index]
 
   # Walk the original operator list; the new one is built in the context.
   for op in subgraph.operators:
-    assigned |= _process_operator(context, op)
+    writes |= _process_operator(context, op)
 
   # Place the operators still pending: first those producing the
   # subgraph's outputs, in output order, then any whose outputs nothing
-  # reads, in their original order. Placing one can place others it
-  # reads, so check each is still pending.
-  for tensor in subgraph.outputs:
-    producer = context.pending_producer(tensor, subgraph_index)
-    if producer is not None:
-      _place_pending(context, producer)
-  for op in context.pending_ops(subgraph_index):
-    if context.is_pending(op):
-      _place_pending(context, op)
+  # reads, in their original order.
+  _place_all(
+    context,
+    [
+      producer
+      for producer in (
+        context.pending_producer(tensor, subgraph_index)
+        for tensor in subgraph.outputs
+      )
+      if producer is not None
+    ],
+  )
+  _place_all(context, context.pending_ops(subgraph_index))
 
   # Every operator must be placed exactly once.
   reordered = context.reordered(subgraph_index)
   assert len(reordered) == len(subgraph.operators)
   subgraph.operators = list(reordered)
 
-  context.finish_processing(subgraph_index, assigned)
+  context.finish_processing(subgraph_index, writes)
 
   if context.debug:
-    print(f'finished subgraph {subgraph_index}: assigns {sorted(assigned)}')
+    labels = sorted(context.state_label(key) for key in writes)
+    print(f'finished subgraph {subgraph_index}: writes {labels}')
     _dump_ops(reordered, subgraph_index)
-  return assigned
+  return writes
 
 
 def _op_names_to_values(op_names: List[str]) -> FrozenSet[int]:
@@ -598,9 +773,9 @@ def _op_names_to_values(op_names: List[str]) -> FrozenSet[int]:
   return frozenset(op_values)
 
 
-def reorder_model(model: model_editor.Model,
-                  op_names: List[str],
-                  debug: bool = False) -> None:
+def reorder_model(
+  model: model_editor.Model, op_names: List[str], debug: bool = False
+) -> Dict[int, int]:
   """Reorder the named operators of a model in place.
 
   Each operator of a named kind is moved later in its subgraph, to just
@@ -615,11 +790,21 @@ def reorder_model(model: model_editor.Model,
     debug: Whether to print each subgraph as it is reordered, and the
       subgraphs left as they are because no operator reaches them.
 
+  Returns:
+    For each subgraph reordered, by index, how many of its operators were
+    moved: placed after an operator that originally came after them.
+
   Raises:
     ValueError: If no name is given, a name is not a builtin operator or
       is one of IF, WHILE, CALL_ONCE and ASSIGN_VARIABLE, which are never
-      moved, or the model is not valid.
+      moved, the model has an offline memory plan, or the model is not
+      valid.
   """
+  if _OFFLINE_PLAN_METADATA in model.metadata:
+    raise ValueError(
+      f'the model has an offline memory plan ({_OFFLINE_PLAN_METADATA} '
+      'metadata), which reordering would make invalid'
+    )
   context = _Context(model, _op_names_to_values(op_names), debug)
   # Subgraph 0 is the main subgraph; the others are reached through the
   # operators that call them.
@@ -628,6 +813,21 @@ def reorder_model(model: model_editor.Model,
     unreached = context.unreached_subgraphs()
     if unreached:
       print(f'subgraphs not reached, left as they are: {unreached}')
+  return context.moved_counts()
+
+
+def _build(model: model_editor.Model) -> bytes:
+  """Build a model read with model_editor.read(), as a .tflite flatbuffer.
+
+  Returns:
+    The flatbuffer, with its buffer data aligned as the schema requires.
+  """
+  # read() keeps every buffer, including those of metadata, and build()
+  # writes the metadata again into new buffers. Drop the buffers no tensor
+  # uses, so the old metadata buffers are not kept as well.
+  model_editor.prune_buffers(model)
+  # build() aligns the buffer data, so no further alignment pass is needed.
+  return bytes(model.build())
 
 
 def reorder(buffer: bytes, op_names: List[str], debug: bool = False) -> bytes:
@@ -640,43 +840,44 @@ def reorder(buffer: bytes, op_names: List[str], debug: bool = False) -> bytes:
   """
   model = model_editor.read(buffer)
   reorder_model(model, op_names, debug)
-  # read() keeps every buffer, including those of metadata, and build()
-  # writes the metadata again into new buffers. Drop the buffers no tensor
-  # uses, so the old metadata buffers are not kept as well.
-  model_editor.prune_buffers(model)
-  # build() aligns the buffer data, so no further alignment pass is needed.
-  return bytes(model.build())
+  return _build(model)
 
 
 def _parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
   """Parse the command line, or argv if given."""
   parser = argparse.ArgumentParser(
-      description='Reorder operators next to the operators that consume '
-      'their output tensor.')
-  parser.add_argument('--input',
-                      required=True,
-                      help='path for the .tflite input file')
-  parser.add_argument('--output',
-                      required=True,
-                      help='path for the .tflite output file')
+    description='Reorder operators next to the operators that consume '
+    'their output tensor.'
+  )
   parser.add_argument(
-      '--ops',
-      required=True,
-      # Split the comma separated list, dropping empty names.
-      type=lambda s: [name for name in s.split(',') if name],
-      help='comma separated names of operators to reorder (case '
-      'insensitive); "custom" names every custom operator')
-  parser.add_argument('--debug',
-                      action='store_true',
-                      help='enable debugging output')
+    '--input', required=True, help='path for the .tflite input file'
+  )
+  parser.add_argument(
+    '--output', required=True, help='path for the .tflite output file'
+  )
+  parser.add_argument(
+    '--ops',
+    required=True,
+    # Split the comma separated list, dropping empty names.
+    type=lambda s: [name for name in s.split(',') if name],
+    help='comma separated names of operators to reorder (case '
+    'insensitive); "custom" names every custom operator',
+  )
+  parser.add_argument(
+    '--debug', action='store_true', help='enable debugging output'
+  )
   return parser.parse_args(argv)
 
 
 def main(argv: Optional[List[str]] = None) -> None:
   """Run the tool, with the command line arguments or argv if given."""
   args = _parse_args(argv)
-  output_model = reorder(Path(args.input).read_bytes(), args.ops, args.debug)
-  Path(args.output).write_bytes(output_model)
+  model = model_editor.read(Path(args.input).read_bytes())
+  moved = reorder_model(model, args.ops, args.debug)
+  Path(args.output).write_bytes(_build(model))
+  for subgraph_index, count in moved.items():
+    total = len(model.subgraphs[subgraph_index].operators)
+    print(f'subgraph {subgraph_index}: moved {count} of {total} operators')
   print('\nreordering and alignment completed.')
 
 
