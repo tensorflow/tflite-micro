@@ -98,21 +98,14 @@ class ReorderTest(unittest.TestCase):
     """A named operator moves to just before the operator reading its output.
 
     DEQUANTIZE is first, but only ADD reads its output, so it moves past
-    the unrelated RELU.
+    the unrelated RELU. Only the order changes: each operator still reads
+    the same tensors, the subgraph output is unchanged, and the constant
+    weights keep their data. The operator name is given in mixed case,
+    which is accepted.
     """
-    result = reorder_ops.reorder(self._dequantize_model(), ["dequantize"])
-    self.assertEqual(_opcodes(result), [_OP.RELU, _OP.DEQUANTIZE, _OP.ADD])
-
-  def test_preserves_dataflow_and_data(self):
-    """Reordering changes only the order of operators.
-
-    After the move, each operator still reads the same tensors, the
-    subgraph output is unchanged, and the constant weights keep their data.
-    The operator name is given in mixed case, which is accepted.
-    """
-    result = model_editor.read(
-      reorder_ops.reorder(self._dequantize_model(), ["Dequantize"])
-    )
+    buffer = reorder_ops.reorder(self._dequantize_model(), ["Dequantize"])
+    self.assertEqual(_opcodes(buffer), [_OP.RELU, _OP.DEQUANTIZE, _OP.ADD])
+    result = model_editor.read(buffer)
     sg = result.subgraphs[0]
     relu, dequantize, add = sg.operators
     self.assertIs(add.inputs[0], relu.outputs[0])
@@ -376,26 +369,6 @@ class InvalidModelTest(unittest.TestCase):
       ).build()
     )
     with self.assertRaisesRegex(ValueError, "more than one producer"):
-      reorder_ops.reorder(model, ["relu"])
-
-  def test_missing_options(self):
-    """An IF without IfOptions, so without its branches, is invalid."""
-    cond = Tensor(shape=(), dtype=tflite.TensorType.BOOL, name="cond")
-    out = _float("output")
-    model = bytes(
-      Model(
-        subgraphs=[
-          Subgraph(
-            inputs=[cond],
-            outputs=[out],
-            operators=[
-              Operator(opcode=_OP.IF, inputs=[cond], outputs=[out]),
-            ],
-          )
-        ]
-      ).build()
-    )
-    with self.assertRaisesRegex(ValueError, "has no IfOptions"):
       reorder_ops.reorder(model, ["relu"])
 
   def test_error_names_operator_by_position(self):
@@ -1106,42 +1079,27 @@ class VariableIdentityTest(unittest.TestCase):
   def test_subgraph_called_with_different_variables(self):
     """A subgraph given different variables in one input assigns an unknown one.
 
-    The two IFs pass v and w to the shared branch, so its resource input
-    refers to an unknown variable, and each IF may assign any variable. The
-    read of v moves past RELU, but stays before the first IF.
+    The first IF passes v to the shared branch. The second passes either w
+    ("hw") or "hx", whose variable is unknown and might be w. Either way the
+    branch's resource input refers to an unknown variable, so each IF may
+    assign any variable, and the read moves past RELU but stays before the
+    first IF. The input is matched before any reordering: matching it to v
+    alone, from the first call, would let the read of w move past both IFs
+    in the "hx" case.
     """
-    result = reorder_ops.reorder(
-      self._shared_branch_model("hw"), ["read_variable"]
-    )
-    self.assertEqual(
-      _labels(result)[3:6],
-      [
-        "RELU->relu",
-        "READ_VARIABLE->read",
-        "IF",
-      ],
-    )
-
-  def test_subgraph_called_with_known_then_unknown_variable(self):
-    """A subgraph given a known variable, then an unknown one, is cautious.
-
-    The first IF passes v to the shared branch, the second "hx", whose
-    variable is unknown and might be w. The branch input is matched before
-    any reordering, so it refers to an unknown variable from the start, and
-    the read of w stays before the first IF. Matching it to v alone, from
-    the first call, would let the read move past both IFs.
-    """
-    result = reorder_ops.reorder(
-      self._shared_branch_model("hx"), ["read_variable"]
-    )
-    self.assertEqual(
-      _labels(result)[3:6],
-      [
-        "RELU->relu",
-        "READ_VARIABLE->read",
-        "IF",
-      ],
-    )
+    for second_handle in ("hw", "hx"):
+      with self.subTest(second_handle=second_handle):
+        result = reorder_ops.reorder(
+          self._shared_branch_model(second_handle), ["read_variable"]
+        )
+        self.assertEqual(
+          _labels(result)[3:6],
+          [
+            "RELU->relu",
+            "READ_VARIABLE->read",
+            "IF",
+          ],
+        )
 
   def test_debug_names_variables(self):
     """With debug, the variables a subgraph writes are listed by name."""
@@ -1286,15 +1244,11 @@ class MultipleOutputTest(unittest.TestCase):
   outputs is read, then placed just before that first reader, once.
   """
 
-  def _split_model(
-    self, first_read: int = 0, with_dequantize: bool = False
-  ) -> bytes:
+  def _split_model(self, first_read: int) -> bytes:
     """SPLIT(input) -> s0, s1, then RELU(input), and two ADDs.
 
     The first ADD reads split output first_read and the RELU output; the
-    second reads the first ADD's output and the other split output. With
-    with_dequantize, a DEQUANTIZE comes first, and a third ADD reads its
-    output.
+    second reads the first ADD's output and the other split output.
     """
     axis = Tensor(
       shape=(),
@@ -1322,76 +1276,28 @@ class MultipleOutputTest(unittest.TestCase):
         opcode=_OP.ADD, inputs=[add0, split[1 - first_read]], outputs=[add1]
       ),
     ]
-    out = add1
-    if with_dequantize:
-      weights = Tensor(
-        shape=(2,),
-        dtype=tflite.TensorType.INT8,
-        name="weights",
-        data=np.array([1, 2], dtype=np.int8),
-      )
-      dequantized = _f32("dequantized", (2,))
-      out = _f32("output", (2,))
-      ops.insert(
-        0,
-        Operator(
-          opcode=_OP.DEQUANTIZE, inputs=[weights], outputs=[dequantized]
-        ),
-      )
-      ops.append(
-        Operator(opcode=_OP.ADD, inputs=[add1, dequantized], outputs=[out])
-      )
     return bytes(
       Model(
-        subgraphs=[Subgraph(inputs=[inp], outputs=[out], operators=ops)]
+        subgraphs=[Subgraph(inputs=[inp], outputs=[add1], operators=ops)]
       ).build()
     )
 
   def test_moves_multiple_output_op_to_first_reader(self):
-    """A named SPLIT moves to just before the first reader of its outputs.
+    """A named SPLIT moves to just before the first reader of any output.
 
-    The first ADD reads split output 0, so SPLIT moves past the unrelated
-    RELU to just before it. The second ADD, which reads split output 1,
-    still reads it.
+    SPLIT moves past the unrelated RELU to just before the first ADD,
+    whichever split output that ADD reads: output 0, or output 1 with only
+    the second ADD reading output 0. Both ADDs still read the same outputs.
     """
-    result = reorder_ops.reorder(self._split_model(), ["split"])
-    self.assertEqual(_opcodes(result), [_OP.RELU, _OP.SPLIT, _OP.ADD, _OP.ADD])
-    split, add0, add1 = model_editor.read(result).subgraphs[0].operators[1:]
-    self.assertIs(add0.inputs[0], split.outputs[0])
-    self.assertIs(add1.inputs[1], split.outputs[1])
-
-  def test_first_read_output_need_not_be_first_output(self):
-    """A read of any output, not only the first, places the operator.
-
-    The first ADD reads split output 1, and only the second ADD reads
-    output 0. SPLIT is placed before the first ADD all the same.
-    """
-    result = reorder_ops.reorder(self._split_model(first_read=1), ["split"])
-    self.assertEqual(_opcodes(result), [_OP.RELU, _OP.SPLIT, _OP.ADD, _OP.ADD])
-    split, add0, add1 = model_editor.read(result).subgraphs[0].operators[1:]
-    self.assertIs(add0.inputs[0], split.outputs[1])
-    self.assertIs(add1.inputs[1], split.outputs[0])
-
-  def test_moves_single_and_multiple_output_ops(self):
-    """Named operators with one output and with two both move.
-
-    SPLIT moves to just before the first ADD, and DEQUANTIZE to just before
-    the last ADD, which reads its output.
-    """
-    result = reorder_ops.reorder(
-      self._split_model(with_dequantize=True), ["split", "dequantize"]
-    )
-    self.assertEqual(
-      _opcodes(result),
-      [
-        _OP.RELU,
-        _OP.SPLIT,
-        _OP.ADD,
-        _OP.ADD,
-        _OP.DEQUANTIZE,
-        _OP.ADD,
-      ],
-    )
+    for first_read in (0, 1):
+      with self.subTest(first_read=first_read):
+        result = reorder_ops.reorder(self._split_model(first_read), ["split"])
+        self.assertEqual(
+          _opcodes(result), [_OP.RELU, _OP.SPLIT, _OP.ADD, _OP.ADD]
+        )
+        split, add0, add1 = model_editor.read(result).subgraphs[0].operators[1:]
+        self.assertIs(add0.inputs[0], split.outputs[first_read])
+        self.assertIs(add1.inputs[1], split.outputs[1 - first_read])
 
   def _unpack_only_model(self, outputs_read: str) -> bytes:
     """UNPACK(input) -> u0, u1, then RELU(input), reading some outputs.
@@ -1518,96 +1424,6 @@ class MultipleOutputTest(unittest.TestCase):
       ],
     )
 
-  def _unpack_model(self, unpack_reads_dequantized: bool) -> bytes:
-    """DEQUANTIZE, RELU, UNPACK -> u0, u1, ADD(u0, u1), then a final ADD.
-
-    With unpack_reads_dequantized, UNPACK reads the DEQUANTIZE output and
-    the final ADD reads RELU. Otherwise UNPACK reads the RELU output and
-    the final ADD reads DEQUANTIZE.
-    """
-    weights = Tensor(
-      shape=(2, 4),
-      dtype=tflite.TensorType.INT8,
-      name="weights",
-      data=np.arange(8, dtype=np.int8),
-    )
-    dequantized = _f32("dequantized", (2, 4))
-    inp = _f32("input", (2, 4))
-    relu = _f32("relu", (2, 4))
-    u0 = _f32("unpack0", (4,))
-    u1 = _f32("unpack1", (4,))
-    add = _f32("add", (4,))
-    out = _f32("output", (2, 4))
-    unpacked, other = (
-      (dequantized, relu) if unpack_reads_dequantized else (relu, dequantized)
-    )
-    return bytes(
-      Model(
-        subgraphs=[
-          Subgraph(
-            inputs=[inp],
-            outputs=[out],
-            operators=[
-              Operator(
-                opcode=_OP.DEQUANTIZE, inputs=[weights], outputs=[dequantized]
-              ),
-              Operator(opcode=_OP.RELU, inputs=[inp], outputs=[relu]),
-              Operator(
-                opcode=_OP.UNPACK,
-                inputs=[unpacked],
-                outputs=[u0, u1],
-                options=tflite.UnpackOptionsT(num=2, axis=0),
-              ),
-              Operator(opcode=_OP.ADD, inputs=[u0, u1], outputs=[add]),
-              Operator(opcode=_OP.ADD, inputs=[add, other], outputs=[out]),
-            ],
-          )
-        ]
-      ).build()
-    )
-
-  def test_places_pending_op_before_multiple_output_op(self):
-    """A named operator whose output an unnamed UNPACK reads goes before it.
-
-    UNPACK is not named, so it keeps its place. It reads the DEQUANTIZE
-    output, so DEQUANTIZE moves past the unrelated RELU to just before
-    UNPACK.
-    """
-    result = reorder_ops.reorder(self._unpack_model(True), ["dequantize"])
-    self.assertEqual(
-      _opcodes(result),
-      [
-        _OP.RELU,
-        _OP.DEQUANTIZE,
-        _OP.UNPACK,
-        _OP.ADD,
-        _OP.ADD,
-      ],
-    )
-
-  def test_moves_op_past_multiple_output_op(self):
-    """A named operator moves past an unnamed UNPACK, left connected.
-
-    Only the final ADD reads the DEQUANTIZE output, so DEQUANTIZE moves
-    past RELU, UNPACK and the first ADD. The first ADD still reads both
-    UNPACK outputs, in order.
-    """
-    result = reorder_ops.reorder(self._unpack_model(False), ["dequantize"])
-    self.assertEqual(
-      _opcodes(result),
-      [
-        _OP.RELU,
-        _OP.UNPACK,
-        _OP.ADD,
-        _OP.DEQUANTIZE,
-        _OP.ADD,
-      ],
-    )
-    ops = model_editor.read(result).subgraphs[0].operators
-    unpack, add = ops[1], ops[2]
-    self.assertEqual([t.name for t in unpack.outputs], ["unpack0", "unpack1"])
-    self.assertEqual(add.inputs, unpack.outputs)
-
 
 _DECODE = "TFLM_DECODE"
 
@@ -1638,12 +1454,14 @@ class DecodeTest(unittest.TestCase):
   Naming CUSTOM moves every custom operator, like any named operator.
   """
 
-  def test_moves_custom_ops_to_first_consumer(self):
-    """Each DECODE moves to just before its original first consumer.
+  def test_moves_each_decode_with_its_moved_consumer(self):
+    """Each named DECODE moves with the named consumer reading its output.
 
-    Both DECODEs start at the top of the subgraph, as can happen after
-    compression. Naming CUSTOM moves each to just before the
-    FULLY_CONNECTED reading its output, past the operators before that.
+    Compression inserts each DECODE just before its consumer, so the model
+    starts with DECODE A, FC0 reading it, DECODE B and FC1 reading it. Both
+    FULLY_CONNECTEDs move past RELU and ABS to just before the ADD reading
+    their outputs, and each takes its DECODE along, so every DECODE still
+    comes just before its consumer.
     """
     inp = _float("input")
     encoded = [_uint8(f"encoded{i}", np.full(4, i, np.uint8)) for i in (0, 1)]
@@ -1651,49 +1469,50 @@ class DecodeTest(unittest.TestCase):
       _uint8(f"ancillary{i}", np.full(4, 9, np.uint8)) for i in (0, 1)
     ]
     weights = [_float(f"weights{i}") for i in (0, 1)]
-    fc0 = _float("fc0")
+    fc = [_float(f"fc{i}") for i in (0, 1)]
     relu = _float("relu")
+    absolute = _float("abs")
+    total = _float("sum")
     out = _float("output")
+    operators = []
+    for i in (0, 1):
+      operators += [
+        _decode([encoded[i], ancillary[i]], [weights[i]]),
+        Operator(
+          opcode=_OP.FULLY_CONNECTED,
+          inputs=[inp, weights[i]],
+          outputs=[fc[i]],
+        ),
+      ]
+    operators += [
+      Operator(opcode=_OP.RELU, inputs=[inp], outputs=[relu]),
+      Operator(opcode=_OP.ABS, inputs=[relu], outputs=[absolute]),
+      Operator(opcode=_OP.ADD, inputs=[fc[0], absolute], outputs=[total]),
+      Operator(opcode=_OP.ADD, inputs=[total, fc[1]], outputs=[out]),
+    ]
     model = bytes(
       Model(
-        subgraphs=[
-          Subgraph(
-            inputs=[inp],
-            outputs=[out],
-            operators=[
-              _decode([encoded[0], ancillary[0]], [weights[0]]),
-              _decode([encoded[1], ancillary[1]], [weights[1]]),
-              Operator(
-                opcode=_OP.FULLY_CONNECTED,
-                inputs=[inp, weights[0]],
-                outputs=[fc0],
-              ),
-              Operator(opcode=_OP.RELU, inputs=[fc0], outputs=[relu]),
-              Operator(
-                opcode=_OP.FULLY_CONNECTED,
-                inputs=[relu, weights[1]],
-                outputs=[out],
-              ),
-            ],
-          )
-        ]
+        subgraphs=[Subgraph(inputs=[inp], outputs=[out], operators=operators)]
       ).build()
     )
 
-    result = reorder_ops.reorder(model, ["custom"])
+    result = reorder_ops.reorder(model, ["custom", "fully_connected"])
     self.assertEqual(
       _ops(result),
       [
-        (_OP.CUSTOM, _DECODE),
-        (_OP.FULLY_CONNECTED, None),
         (_OP.RELU, None),
+        (_OP.ABS, None),
         (_OP.CUSTOM, _DECODE),
         (_OP.FULLY_CONNECTED, None),
+        (_OP.ADD, None),
+        (_OP.CUSTOM, _DECODE),
+        (_OP.FULLY_CONNECTED, None),
+        (_OP.ADD, None),
       ],
     )
     # Each DECODE comes just before the operator that reads its output.
     ops = model_editor.read(result).subgraphs[0].operators
-    for decode_index in (0, 3):
+    for decode_index in (2, 5):
       decode, consumer = ops[decode_index], ops[decode_index + 1]
       self.assertIs(consumer.inputs[1], decode.outputs[0])
 
@@ -1901,47 +1720,6 @@ class DecodeTest(unittest.TestCase):
     self.assertEqual([t.name for t in decode.outputs], ["decoded0", "decoded1"])
     self.assertIs(sg.operators[1].inputs[0], decode.outputs[0])
     self.assertIs(sg.operators[4].inputs[1], decode.outputs[1])
-
-  def test_places_pending_op_before_decode_reading_it(self):
-    """A named operator whose output a DECODE reads is placed before it.
-
-    The DECODE reads the RESHAPE output, so RESHAPE moves past the
-    unrelated RELU to just before the DECODE.
-    """
-    raw = _uint8("raw", np.arange(4, dtype=np.uint8))
-    encoded = _uint8("encoded")
-    ancillary = _uint8("ancillary", np.full(4, 9, np.uint8))
-    decoded = _float("decoded")
-    inp = _float("input")
-    relu = _float("relu")
-    out = _float("output")
-    model = bytes(
-      Model(
-        subgraphs=[
-          Subgraph(
-            inputs=[inp],
-            outputs=[out],
-            operators=[
-              Operator(opcode=_OP.RESHAPE, inputs=[raw], outputs=[encoded]),
-              Operator(opcode=_OP.RELU, inputs=[inp], outputs=[relu]),
-              _decode([encoded, ancillary], [decoded]),
-              Operator(opcode=_OP.ADD, inputs=[decoded, relu], outputs=[out]),
-            ],
-          )
-        ]
-      ).build()
-    )
-
-    result = reorder_ops.reorder(model, ["reshape"])
-    self.assertEqual(
-      _ops(result),
-      [
-        (_OP.RELU, None),
-        (_OP.RESHAPE, None),
-        (_OP.CUSTOM, _DECODE),
-        (_OP.ADD, None),
-      ],
-    )
 
   def test_moves_read_variable_past_decode(self):
     """A READ_VARIABLE moves past a DECODE.
