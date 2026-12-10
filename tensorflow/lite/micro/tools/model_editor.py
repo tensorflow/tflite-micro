@@ -16,6 +16,7 @@
 Provides a clean API for creating, reading, and modifying TFLite models.
 """
 
+import collections
 import copy
 from dataclasses import dataclass
 from typing import Optional, Union, List
@@ -192,8 +193,12 @@ class Tensor:
 
   @property
   def shape(self) -> tuple:
-    """Tensor shape as tuple."""
-    return tuple(self._fb.shape) if self._fb.shape is not None else ()
+    """Tensor shape as a tuple of ints."""
+    # A read model's TensorT stores the shape as a numpy array, whose
+    # elements are numpy integers.
+    if self._fb.shape is None:
+      return ()
+    return tuple(int(d) for d in self._fb.shape)
 
   @shape.setter
   def shape(self, value):
@@ -376,12 +381,29 @@ class OperatorCode:
 
   @property
   def builtin_code(self) -> tflite.BuiltinOperator:
-    """Builtin operator code."""
-    return self._fb.builtinCode
+    """Builtin operator code.
+
+    The schema stores the code in two fields. A converter older than
+    schema 3a writes only deprecated_builtin_code and leaves
+    builtin_code 0. A newer converter writes both, with
+    deprecated_builtin_code limited to
+    PLACEHOLDER_FOR_GREATER_OP_CODES. In either case the larger of the
+    two fields is the code.
+    """
+    return max(self._fb.builtinCode, self._fb.deprecatedBuiltinCode)
 
   @builtin_code.setter
   def builtin_code(self, value: tflite.BuiltinOperator):
+    # The schema's comments are unclear about whether a writer fills both
+    # fields: they describe each field as the one used for part of the
+    # range of codes. Take them to mean both, and limit
+    # deprecated_builtin_code to PLACEHOLDER_FOR_GREATER_OP_CODES, the
+    # largest value its byte holds. The TFLite converter writes the two
+    # fields the same way.
     self._fb.builtinCode = value
+    self._fb.deprecatedBuiltinCode = min(
+      value, tflite.BuiltinOperator.PLACEHOLDER_FOR_GREATER_OP_CODES
+    )
 
   @property
   def custom_code(self) -> Optional[str]:
@@ -718,6 +740,8 @@ class Model:
     self.buffers = buffers if buffers is not None else _BufferList()
     self.operator_codes = operator_codes if operator_codes is not None else []
     self.metadata = metadata if metadata is not None else {}
+    # The buffer each metadata value was read from, by name
+    self._metadata_buffers = {}
 
     # Set description if provided (overrides _fb value)
     if description is not None:
@@ -833,26 +857,29 @@ def read(buffer: bytes) -> Model:
   # Create Model wrapping the ModelT; all fields preserved in _fb
   model = Model(_fb=fb_model)
 
+  # An absent vector reads as None. Treat it as empty, as other readers
+  # do: the C++ object API leaves out empty vectors when it packs.
+
   # Create all buffers first (so tensors can reference them)
-  for i, fb_buf in enumerate(fb_model.buffers):
+  for i, fb_buf in enumerate(fb_model.buffers or []):
     buf_data = bytes(fb_buf.data) if fb_buf.data is not None else b''
     buf = Buffer(data=buf_data, index=i)
     model.buffers.append(buf)
 
   # Read operator codes
-  for fb_opcode in fb_model.operatorCodes:
+  for fb_opcode in fb_model.operatorCodes or []:
     # Create OperatorCode wrapping the OperatorCodeT; all fields preserved in _fb
     opcode = OperatorCode(_fb=fb_opcode)
     model.operator_codes.append(opcode)
 
   # Read subgraphs
-  for sg_idx, fb_sg in enumerate(fb_model.subgraphs):
+  for sg_idx, fb_sg in enumerate(fb_model.subgraphs or []):
     # Create Subgraph wrapping the SubGraphT; all fields preserved in _fb
     sg = Subgraph(_fb=fb_sg)
     sg._index = sg_idx
 
     # Read tensors
-    for tensor_idx, fb_tensor in enumerate(fb_sg.tensors):
+    for tensor_idx, fb_tensor in enumerate(fb_sg.tensors or []):
       # Resolve buffer reference
       # Buffer 0 is the empty buffer (TFLite convention), so treat it as None
       buf = None if fb_tensor.buffer == 0 else model.buffers[fb_tensor.buffer]
@@ -882,7 +909,7 @@ def read(buffer: bytes) -> Model:
       sg.tensors.append(tensor)
 
     # Read operators
-    for op_idx, fb_op in enumerate(fb_sg.operators):
+    for op_idx, fb_op in enumerate(fb_sg.operators or []):
       # Get operator code info
       opcode_obj = model.operator_codes[fb_op.opcodeIndex]
 
@@ -929,6 +956,7 @@ def read(buffer: bytes) -> Model:
       value = bytes(buffer.data) if buffer.data is not None else b''
 
       model.metadata[name] = value
+      model._metadata_buffers[name] = model.buffers[entry.buffer]
 
   return model
 
@@ -985,6 +1013,25 @@ class _AlignedBufferT(tflite.BufferT):
     return tflite.BufferEnd(builder)
 
 
+def _without_empty_vectors(obj):
+  """Internal: returns a copy of an object API tree without empty fields.
+
+  The generated Pack() writes empty vectors and strings. The schema lets
+  them be absent, and the C++ object API omits them. Copy rather than
+  change obj, which the editor's objects still use.
+  """
+  copied = copy.copy(obj)
+  for name, value in list(vars(copied).items()):
+    if isinstance(value, (list, np.ndarray, str, bytes)):
+      if len(value) == 0:
+        setattr(copied, name, None)
+      elif isinstance(value, list) and hasattr(value[0], "Pack"):
+        setattr(copied, name, [_without_empty_vectors(v) for v in value])
+    elif hasattr(value, "Pack"):
+      setattr(copied, name, _without_empty_vectors(value))
+  return copied
+
+
 class _ModelCompiler:
   """Internal: compiles Model to flatbuffer with automatic bookkeeping."""
 
@@ -1034,7 +1081,8 @@ class _ModelCompiler:
 
     # Pack and return
     builder = flatbuffers.Builder(4 * 2**20)
-    builder.Finish(root.Pack(builder), file_identifier=_TFLITE_FILE_IDENTIFIER)
+    packed = _without_empty_vectors(root).Pack(builder)
+    builder.Finish(packed, file_identifier=_TFLITE_FILE_IDENTIFIER)
     return builder.Output()
 
   def _collect_operator_codes(self):
@@ -1048,16 +1096,13 @@ class _ModelCompiler:
       for op in sg.operators:
         key = (op.opcode, op.custom_code)
         if key not in self._operator_codes:
-          # Reuse existing OperatorCodeT if available (preserves deprecated_builtin_code)
           if key in existing_opcodes:
             self._operator_codes[key] = existing_opcodes[key]._fb
           else:
-            # Create new OperatorCodeT for newly added operators
-            opcode = tflite.OperatorCodeT()
-            opcode.builtinCode = op.opcode
+            opcode = OperatorCode(builtin_code=op.opcode)
             if op.custom_code:
-              opcode.customCode = op.custom_code
-            self._operator_codes[key] = opcode
+              opcode.custom_code = op.custom_code
+            self._operator_codes[key] = opcode._fb
 
   def _compile_subgraph(self, sg: Subgraph) -> tflite.SubGraphT:
     """Compile subgraph using backing SubGraphT, preserving all fields."""
@@ -1164,14 +1209,30 @@ class _ModelCompiler:
 
   def _compile_metadata(self):
     """Compile metadata, creating buffers for metadata values."""
+    # Write a value back to the buffer it was read from, rather than
+    # leave a stale copy there, and empty the buffer of a deleted name.
+    read_from = {
+      name: self._buffer_map[id(buf)]
+      for name, buf in self.model._metadata_buffers.items()
+      if id(buf) in self._buffer_map
+    }
+    owners = collections.Counter(read_from.values())
+    read_from = {n: i for n, i in read_from.items() if owners[i] == 1}
+    for name, index in read_from.items():
+      if name not in self.model.metadata:
+        self._buffers[index] = _AlignedBufferT(b"")
+
     if not self.model.metadata:
       return []
 
     metadata_entries = []
     for name, value in self.model.metadata.items():
-      # Create buffer for metadata value
-      self._buffers.append(_AlignedBufferT(value))
-      buf_index = len(self._buffers) - 1
+      if name in read_from:
+        buf_index = read_from[name]
+        self._buffers[buf_index] = _AlignedBufferT(value)
+      else:
+        self._buffers.append(_AlignedBufferT(value))
+        buf_index = len(self._buffers) - 1
 
       # Create metadata entry
       entry = tflite.MetadataT()

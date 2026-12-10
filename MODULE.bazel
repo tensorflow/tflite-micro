@@ -166,6 +166,7 @@ register_toolchains(
     "//tensorflow/lite/micro/tools/toolchains/arm:cortex_m55_baremetal_toolchain",
     "//tensorflow/lite/micro/tools/toolchains/xtensa:xtensa_fusion_f1_toolchain",
     "//tensorflow/lite/micro/tools/toolchains/xtensa:xtensa_hifi3z_toolchain",
+    "//tensorflow/lite/micro/tools/toolchains/xtensa:xtensa_hifi4_toolchain",
     "//tensorflow/lite/micro/tools/toolchains/xtensa:xtensa_hifi5_toolchain",
     "//tensorflow/lite/micro/tools/toolchains/xtensa:xtensa_vision_p6_toolchain",
     "//tensorflow/lite/micro/tools/toolchains/hexagon:hexagon_toolchain",

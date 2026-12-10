@@ -92,29 +92,6 @@ tflm_cc_library(
 )
 
 tflm_cc_library(
-    name = "decompress",
-    srcs = [
-        "decompress.cc",
-        "decompress_common.cc",
-    ],
-    hdrs = [
-        "decompress.h",
-    ],
-    visibility = [
-        ":kernel_friends",
-        ":tflite_micro",
-    ],
-    deps = [
-        "//tensorflow/lite/micro:compression",
-        "//tensorflow/lite/micro:micro_common",
-        "//tensorflow/lite/micro:micro_compatibility",
-        "//tensorflow/lite/micro:micro_log",
-        "//tensorflow/lite/micro:micro_profiler",
-        "//tensorflow/lite/micro:portable_type_to_tflitetype",
-    ],
-)
-
-tflm_cc_library(
     name = "detection_postprocess_flexbuffers_generated_data",
     srcs = [
         "detection_postprocess_flexbuffers_generated_data.cc",
@@ -398,6 +375,7 @@ tflm_kernel_cc_library(
         ":xtensa_fusion_f1_default": XTENSA_HDRS,
         ":xtensa_hifi_3_default": XTENSA_HDRS,
         ":xtensa_hifi_3z_default": XTENSA_HDRS,
+        ":xtensa_hifi_4_default": XTENSA_HDRS,
         ":xtensa_hifi_5_default": XTENSA_HDRS,
         ":xtensa_vision_p6_default": XTENSA_HDRS,
         "//conditions:default": [],
@@ -412,6 +390,7 @@ tflm_kernel_cc_library(
         ":xtensa_fusion_f1_default": XTENSA_SRCS,
         ":xtensa_hifi_3_default": XTENSA_SRCS,
         ":xtensa_hifi_3z_default": XTENSA_SRCS,
+        ":xtensa_hifi_4_default": XTENSA_SRCS,
         ":xtensa_hifi_5_default": XTENSA_SRCS,
         ":xtensa_vision_p6_default": XTENSA_SRCS,
     },
@@ -466,6 +445,7 @@ tflm_kernel_cc_library(
         ":xtensa_fusion_f1_default": [":xtensa_nnlib_hifi4_dep"],
         ":xtensa_hifi_3_default": [":xtensa_nnlib_hifi4_dep"],
         ":xtensa_hifi_3z_default": [":xtensa_nnlib_hifi4_dep"],
+        ":xtensa_hifi_4_default": [":xtensa_nnlib_hifi4_dep"],
         ":xtensa_hifi_5_default": [":xtensa_nnlib_hifi5_dep"],
         ":xtensa_vision_p6_default": [":xtensa_vision_p6_dep"],
         "//conditions:default": [],
@@ -789,29 +769,6 @@ tflm_cc_test(
         "//tensorflow/lite/micro:debug_log",
         "//tensorflow/lite/micro:micro_common",
         "//tensorflow/lite/micro:op_resolvers",
-        "//tensorflow/lite/micro:test_helpers",
-        "//tensorflow/lite/micro/testing:micro_test",
-    ],
-)
-
-tflm_cc_test(
-    name = "decompress_test",
-    srcs = [
-        "decompress_test.cc",
-    ],
-    tags = [
-        "nobuilder",
-        "notap",
-    ],
-    target_compatible_with = select({
-        "//:with_compression_enabled": [],
-        "//conditions:default": ["@platforms//:incompatible"],
-    }),
-    deps = [
-        ":decompress",
-        "//tensorflow/lite/micro:micro_arena_constants",
-        "//tensorflow/lite/micro:micro_common",
-        "//tensorflow/lite/micro:micro_log",
         "//tensorflow/lite/micro:test_helpers",
         "//tensorflow/lite/micro/testing:micro_test",
     ],
@@ -1758,19 +1715,13 @@ test_suite(
 
 tflm_platform_test_suite(
     name = "kernel",
-    exclude_targets = [
-        ":decompress_test",
-    ],
-    extra_target_profiles = {
-        ":decompress_test": "compression",
-    },
     profiles = [
-        "compression",
         "corstone300",
         "cortex_m4",
         "cortex_m55",
         "hexagon",
         "xtensa_hifi3z",
+        "xtensa_hifi4",
         "xtensa_hifi5",
     ],
     smoke_profiles = [
@@ -1778,6 +1729,7 @@ tflm_platform_test_suite(
         "cortex_m0",
         "xtensa_fusion_f1",
         "xtensa_hifi3z",
+        "xtensa_hifi4",
         "xtensa_hifi5",
         "xtensa_vision_p6",
     ],
@@ -1803,6 +1755,7 @@ string_flag(
         "xtensa_fusion_f1",
         "xtensa_hifi_3",
         "xtensa_hifi_3z",
+        "xtensa_hifi_4",
         "xtensa_hifi_5",
         "xtensa_vision_p6",
         "hexagon",
@@ -1895,6 +1848,14 @@ config_setting(
     name = "xtensa_hifi_3z_default",
     flag_values = {
         ":optimized_kernels": "xtensa_hifi_3z",
+    },
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "xtensa_hifi_4_default",
+    flag_values = {
+        ":optimized_kernels": "xtensa_hifi_4",
     },
     visibility = ["//visibility:public"],
 )

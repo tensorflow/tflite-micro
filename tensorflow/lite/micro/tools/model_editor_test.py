@@ -315,8 +315,26 @@ class TestFileFormat(unittest.TestCase):
         if buf.DataLength():
           # Field offset 4 is the vtable slot of Buffer.data.
           starts.append(buf._tab.Vector(buf._tab.Offset(4)))
-      self.assertGreaterEqual(len(starts), 6)
+      self.assertEqual(len(starts), 6)
       self.assertEqual([s % 16 for s in starts], [0] * len(starts))
+
+  def test_build_omits_empty_vectors(self):
+    """build() omits empty vectors, as the C++ object API does."""
+    x = Tensor(shape=(1,), dtype=tflite.TensorType.INT8, name="x")
+    y = Tensor(shape=(1,), dtype=tflite.TensorType.INT8, name="y")
+    op = Operator(opcode=tflite.BuiltinOperator.ABS, inputs=[x], outputs=[y])
+    model = model_editor.read(
+      bytes(Model(subgraphs=[Subgraph(operators=[op])]).build())
+    )
+    # The editor exposes no setter for an operator's intermediates.
+    model.subgraphs[0].operators[0]._fb.intermediates = []
+    root = tflite.Model.GetRootAs(model.build())
+    self.assertTrue(root.MetadataIsNone())
+    self.assertTrue(root.Buffers(0).DataIsNone())
+    self.assertTrue(root.Subgraphs(0).InputsIsNone())
+    self.assertTrue(root.Subgraphs(0).Operators(0).IntermediatesIsNone())
+    # The editor's own objects keep their empty fields.
+    self.assertEqual(model.subgraphs[0].operators[0]._fb.intermediates, [])
 
 
 class TestOperatorIndex(unittest.TestCase):
@@ -905,6 +923,22 @@ class TestReadModifyWrite(unittest.TestCase):
     self.assertEqual(model3.metadata["original"], b"modified_metadata")
     self.assertEqual(model3.metadata["new_key"], b"new_value")
 
+  def test_metadata_stored_once(self):
+    """Building a read model stores each metadata value once."""
+    buffers = len(model_editor.read(self.fb).buffers)
+    model = model_editor.read(self.fb)
+    model.metadata["original"] = b"modified_metadata"
+    rebuilt = model_editor.read(model.build())
+    self.assertEqual(len(rebuilt.buffers), buffers)
+    self.assertEqual(rebuilt.metadata["original"], b"modified_metadata")
+
+  def test_deleted_metadata_leaves_no_data(self):
+    """Deleting a read metadata entry drops its value from the model."""
+    model = model_editor.read(self.fb)
+    del model.metadata["original"]
+    fb = bytes(model.build())
+    self.assertNotIn(b"metadata", fb)
+
 
 class TestSubgraphInputsOutputs(unittest.TestCase):
   """Test subgraph inputs and outputs are set correctly."""
@@ -1364,6 +1398,21 @@ class TestReadEdgeCases(unittest.TestCase):
     # Verify normal tensor shape is preserved
     self.assertEqual(model.subgraphs[0].tensors[1].shape, (1, 4))
 
+  def test_read_shape_is_python_ints(self):
+    """Verify a read tensor's shape has Python ints, not numpy integers."""
+    weights = model_editor.Tensor(
+      shape=(2, 3),
+      dtype=tflite.TensorType.INT8,
+      data=np.zeros((2, 3), dtype=np.int8),
+    )
+    model = model_editor.Model(
+      subgraphs=[model_editor.Subgraph(tensors=[weights])]
+    )
+
+    shape = model_editor.read(model.build()).subgraphs[0].tensors[0].shape
+
+    self.assertEqual(repr(shape), "(2, 3)")
+
   def test_read_operator_with_empty_inputs(self):
     """Verify read() handles operators with None inputs/outputs.
 
@@ -1458,6 +1507,22 @@ class TestReadEdgeCases(unittest.TestCase):
     self.assertEqual(len(model.subgraphs[0].operators), 1)
     self.assertEqual(len(model.subgraphs[0].operators[0].inputs), 1)
     self.assertEqual(model.subgraphs[0].operators[0].outputs, [])
+
+  def test_read_absent_vectors(self):
+    """read() takes an absent vector as empty, as the C++ object API
+    leaves out empty vectors."""
+    model_t = tflite.ModelT()
+    model_t.version = 3
+    model_t.subgraphs = [tflite.SubGraphT()]
+    model = model_editor.read(_pack_model(model_t))
+    self.assertEqual(len(model.buffers), 0)
+    self.assertEqual(model.operator_codes, [])
+    self.assertEqual(model.subgraphs[0].tensors, [])
+    self.assertEqual(model.subgraphs[0].operators, [])
+
+    # A model with no subgraphs at all.
+    model_t.subgraphs = None
+    self.assertEqual(model_editor.read(_pack_model(model_t)).subgraphs, [])
 
   def test_int64_tensor(self):
     """Verify INT64 tensors are correctly handled."""
@@ -2140,6 +2205,106 @@ class TestFieldPreservation(unittest.TestCase):
     # Should still be single-element, not expanded to 4
     self.assertEqual(len(quant2.zeroPoint), 1)
     self.assertEqual(quant2.zeroPoint[0], 128)
+
+
+class TestLegacyOperatorCodes(unittest.TestCase):
+  """Tests for operator codes stored only in deprecated_builtin_code.
+
+  A converter older than schema 3a writes the operator in the byte
+  field deprecated_builtin_code and leaves builtin_code absent, so it
+  reads as 0, the code of ADD.
+  """
+
+  def _legacy_model(self) -> bytes:
+    """Builds FULLY_CONNECTED then SOFTMAX with legacy operator codes."""
+    model = Model(
+      subgraphs=[
+        Subgraph(
+          operators=[
+            Operator(opcode=tflite.BuiltinOperator.FULLY_CONNECTED),
+            Operator(opcode=tflite.BuiltinOperator.SOFTMAX),
+          ]
+        )
+      ]
+    )
+    model_t = tflite.ModelT.InitFromPackedBuf(model.build(), 0)
+    for code in model_t.operatorCodes:
+      code.deprecatedBuiltinCode = code.builtinCode
+      code.builtinCode = 0
+    return _pack_model(model_t)
+
+  @staticmethod
+  def _builtin_codes(fb: bytes) -> list:
+    """Returns each operator's code, resolved as TFLite resolves it."""
+    model_t = tflite.ModelT.InitFromPackedBuf(fb, 0)
+    codes = model_t.operatorCodes
+    return [
+      max(
+        codes[op.opcodeIndex].builtinCode,
+        codes[op.opcodeIndex].deprecatedBuiltinCode,
+      )
+      for op in model_t.subgraphs[0].operators
+    ]
+
+  def test_read_resolves_deprecated_code(self):
+    model = model_editor.read(self._legacy_model())
+    self.assertEqual(
+      [op.opcode for op in model.subgraphs[0].operators],
+      [tflite.BuiltinOperator.FULLY_CONNECTED, tflite.BuiltinOperator.SOFTMAX],
+    )
+
+  def test_round_trip_keeps_codes_distinct(self):
+    """Each operator keeps its builtin code through read() and build()."""
+    fb = self._legacy_model()
+    rebuilt = model_editor.read(fb).build()
+    self.assertEqual(self._builtin_codes(rebuilt), self._builtin_codes(fb))
+
+  def test_read_resolves_code_above_placeholder(self):
+    """A code too large for deprecated_builtin_code reads from
+    builtin_code, not as the placeholder."""
+    model = Model(
+      subgraphs=[
+        Subgraph(operators=[Operator(opcode=tflite.BuiltinOperator.DILATE)])
+      ]
+    )
+    model = model_editor.read(model.build())
+    self.assertEqual(
+      model.subgraphs[0].operators[0].opcode, tflite.BuiltinOperator.DILATE
+    )
+
+  def test_set_builtin_code_replaces_deprecated_code(self):
+    model = model_editor.read(self._legacy_model())
+    code = model.operator_codes[0]
+    code.builtin_code = tflite.BuiltinOperator.ADD
+    self.assertEqual(code.builtin_code, tflite.BuiltinOperator.ADD)
+
+  def test_new_code_fills_deprecated_field(self):
+    """A built code fills both fields, as the converter does, so readers
+    of either field agree."""
+    model = Model(
+      subgraphs=[
+        Subgraph(
+          operators=[
+            Operator(opcode=tflite.BuiltinOperator.SOFTMAX),
+            Operator(opcode=tflite.BuiltinOperator.DILATE),
+          ]
+        )
+      ]
+    )
+    model_t = tflite.ModelT.InitFromPackedBuf(model.build(), 0)
+    self.assertEqual(
+      [
+        (code.builtinCode, code.deprecatedBuiltinCode)
+        for code in model_t.operatorCodes
+      ],
+      [
+        (tflite.BuiltinOperator.SOFTMAX, tflite.BuiltinOperator.SOFTMAX),
+        (
+          tflite.BuiltinOperator.DILATE,
+          tflite.BuiltinOperator.PLACEHOLDER_FOR_GREATER_OP_CODES,
+        ),
+      ],
+    )
 
 
 class TestOperatorName(unittest.TestCase):

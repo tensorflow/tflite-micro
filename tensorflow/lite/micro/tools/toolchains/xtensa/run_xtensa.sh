@@ -27,32 +27,6 @@ if [[ -f "${1:-}" ]]; then
   fi
 fi
 
-SCRIPT_NAME="$(basename "$0")"
-if [[ -z "${XTENSA_CORE:-}" || -z "${XTENSA_VERSION:-}" ]]; then
-  case "${SCRIPT_NAME}" in
-    *fusion_f1*)
-      : "${XTENSA_VERSION:=RI_2022_9}"
-      : "${XTENSA_CORE:=P29A_FusionF1}"
-      ;;
-    *hifi3z*)
-      : "${XTENSA_VERSION:=RI_2022_9}"
-      : "${XTENSA_CORE:=P29A_HiFi3z}"
-      ;;
-    *hifi5*)
-      : "${XTENSA_VERSION:=RJ_2024_4}"
-      : "${XTENSA_CORE:=PRD_H5_RDO_07_01_2022}"
-      ;;
-    *vision_p6*)
-      : "${XTENSA_VERSION:=RI_2022_9}"
-      : "${XTENSA_CORE:=P29A_VP6}"
-      ;;
-    *)
-      echo "ERROR: Cannot infer Xtensa core from runner '${SCRIPT_NAME}'. Set XTENSA_CORE." >&2
-      exit 2
-      ;;
-  esac
-fi
-
 GOOGLE3_DIR=""
 for root in "${TEST_SRCDIR:-}" "${RUNFILES_DIR:-}" "$0.runfiles"; do
   if [[ -n "${root}" && -d "${root}/google3" ]]; then
@@ -60,6 +34,45 @@ for root in "${TEST_SRCDIR:-}" "${RUNFILES_DIR:-}" "$0.runfiles"; do
     break
   fi
 done
+
+_resolve_core() {
+  local preferred_ver="$1"
+  local preferred_core="$2"
+  local legacy_ver="${3:-}"
+  local legacy_core="${4:-}"
+  if [[ -n "${GOOGLE3_DIR}" && -n "${legacy_ver}" && ! -d "${GOOGLE3_DIR}/third_party/xtensa/cores/${preferred_ver}/${preferred_core}" && -d "${GOOGLE3_DIR}/third_party/xtensa/cores/${legacy_ver}/${legacy_core}" ]]; then
+    : "${XTENSA_VERSION:=${legacy_ver}}"
+    : "${XTENSA_CORE:=${legacy_core}}"
+  else
+    : "${XTENSA_VERSION:=${preferred_ver}}"
+    : "${XTENSA_CORE:=${preferred_core}}"
+  fi
+}
+
+SCRIPT_NAME="$(basename "$0")"
+if [[ -z "${XTENSA_CORE:-}" || -z "${XTENSA_VERSION:-}" ]]; then
+  case "${SCRIPT_NAME}" in
+    *fusion_f1*)
+      _resolve_core RJ_2026_6 XRC_FusionF1_All_cache RI_2022_9 P29A_FusionF1
+      ;;
+    *hifi3z*)
+      _resolve_core RJ_2026_6 hifi3z_ss_spfpu_7 RI_2022_9 P29A_HiFi3z
+      ;;
+    *hifi4*)
+      _resolve_core RJ_2026_6 hifi4_ss_spfpu_7
+      ;;
+    *hifi5*)
+      _resolve_core RJ_2026_6 hifi5s_ss_sphpdpfpu_nn7 RJ_2024_4 PRD_H5_RDO_07_01_2022
+      ;;
+    *vision_p6*)
+      _resolve_core RJ_2026_6 visionp6_ao_bm RI_2022_9 P29A_VP6
+      ;;
+    *)
+      echo "ERROR: Cannot infer Xtensa core from runner '${SCRIPT_NAME}'. Set XTENSA_CORE." >&2
+      exit 2
+      ;;
+  esac
+fi
 
 TOOLS_PATH=""
 if [[ -n "${GOOGLE3_DIR}" && -d "${GOOGLE3_DIR}/third_party/unsupported_toolchains/xtensa/${XTENSA_VERSION}/XtensaTools" ]]; then
