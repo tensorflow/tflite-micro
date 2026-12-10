@@ -34,7 +34,12 @@ from tflite_micro.tensorflow.lite.micro.tools import model_editor
 FLOAT32 = tflite.TensorType.FLOAT32
 
 
-def pair_tiled(shape=(64,), low=0.0, high=1.0) -> np.ndarray:
+# Large enough that compressing a constant of this shape saves more than
+# the DECODE operator and tensors it adds.
+PAIR_SHAPE = (128,)
+
+
+def pair_tiled(shape=PAIR_SHAPE, low=0.0, high=1.0) -> np.ndarray:
   """Returns floats alternating between two values, which LUT shrinks."""
   return np.resize(np.array([low, high], dtype=np.float32), shape)
 
@@ -172,9 +177,11 @@ def build_shared_buffer_model() -> bytes:
   model = model_editor.Model()
   sg = model.add_subgraph()
   shared = model_editor.Buffer(data=pair_tiled(low=1.0, high=2.0).tobytes())
-  first = sg.add_tensor(shape=(64,), dtype=FLOAT32, buffer=shared, name="first")
+  first = sg.add_tensor(
+    shape=PAIR_SHAPE, dtype=FLOAT32, buffer=shared, name="first"
+  )
   second = sg.add_tensor(
-    shape=(64,), dtype=FLOAT32, buffer=shared, name="second"
+    shape=PAIR_SHAPE, dtype=FLOAT32, buffer=shared, name="second"
   )
   add_reader(sg, first)
   add_reader(sg, second)
@@ -187,8 +194,10 @@ def build_unlisted_alias_model() -> bytes:
   model = model_editor.Model()
   sg = model.add_subgraph()
   shared = model_editor.Buffer(data=pair_tiled().tobytes())
-  sg.add_tensor(shape=(64,), dtype=FLOAT32, buffer=shared, name="unread")
-  alias = sg.add_tensor(shape=(64,), dtype=FLOAT32, buffer=shared, name="alias")
+  sg.add_tensor(shape=PAIR_SHAPE, dtype=FLOAT32, buffer=shared, name="unread")
+  alias = sg.add_tensor(
+    shape=PAIR_SHAPE, dtype=FLOAT32, buffer=shared, name="alias"
+  )
   add_reader(sg, alias)
   return bytes(model.build())
 
@@ -205,14 +214,14 @@ def build_two_subgraph_model() -> bytes:
   for i, name in enumerate(("first", "second")):
     sg = model.add_subgraph()
     own = sg.add_tensor(
-      shape=(64,),
+      shape=PAIR_SHAPE,
       dtype=FLOAT32,
       data=pair_tiled(low=2.0 * i, high=2.0 * i + 1),
       name=name,
     )
     add_reader(sg, own)
     alias = sg.add_tensor(
-      shape=(64,), dtype=FLOAT32, buffer=shared, name=f"shared{i}"
+      shape=PAIR_SHAPE, dtype=FLOAT32, buffer=shared, name=f"shared{i}"
     )
     add_reader(sg, alias)
   return bytes(model.build())
@@ -242,11 +251,16 @@ def build_two_inputs_model() -> bytes:
   1, which one DECODE decodes together."""
   model = model_editor.Model()
   sg = model.add_subgraph()
-  a = sg.add_tensor(shape=(64,), dtype=FLOAT32, data=pair_tiled(), name="a")
-  b = sg.add_tensor(
-    shape=(64,), dtype=FLOAT32, data=pair_tiled(low=2.0, high=3.0), name="b"
+  a = sg.add_tensor(
+    shape=PAIR_SHAPE, dtype=FLOAT32, data=pair_tiled(), name="a"
   )
-  out = sg.add_tensor(shape=(64,), dtype=FLOAT32)
+  b = sg.add_tensor(
+    shape=PAIR_SHAPE,
+    dtype=FLOAT32,
+    data=pair_tiled(low=2.0, high=3.0),
+    name="b",
+  )
+  out = sg.add_tensor(shape=PAIR_SHAPE, dtype=FLOAT32)
   sg.add_operator(
     opcode=tflite.BuiltinOperator.ADD, inputs=[a, b], outputs=[out]
   )
@@ -434,7 +448,7 @@ class TestModeFromValues(unittest.TestCase):
 
   def test_tie_goes_to_one_table(self):
     """When a channel axis encodes no smaller, propose one table."""
-    model = build_single_constant(pair_tiled((1, 64)))
+    model = build_single_constant(pair_tiled((1,) + PAIR_SHAPE))
     self.assertEqual(entries(propose(model)), {(0, 0): (1, None)})
 
 
@@ -483,8 +497,9 @@ class TestSharedBuffer(unittest.TestCase):
     model = build_shared_buffer_model()
     candidates, _ = propose_spec.survey(model_editor.read(model), min_savings=1)
     estimated = candidates[0].estimated_bytes
+    original = pair_tiled().nbytes
     text = propose(model)
-    self.assertIn(f"# 2 tensors, 256 -> {estimated:,} bytes", text)
+    self.assertIn(f"# 2 tensors, {original:,} -> {estimated:,} bytes", text)
 
   def test_alias_of_an_unlisted_tensor_is_left_out(self):
     """Compressing some aliases of a buffer leaves its data in the model."""
@@ -592,7 +607,7 @@ class TestReaders(unittest.TestCase):
     model = model_editor.Model()
     sg = model.add_subgraph()
     const = sg.add_tensor(
-      shape=(64,), dtype=FLOAT32, data=pair_tiled(), name="const"
+      shape=PAIR_SHAPE, dtype=FLOAT32, data=pair_tiled(), name="const"
     )
     if as_output:
       sg.outputs = [const]
@@ -615,7 +630,7 @@ class TestVariableTensor(unittest.TestCase):
     model = model_editor.Model()
     sg = model.add_subgraph()
     state = sg.add_tensor(
-      shape=(64,), dtype=FLOAT32, data=pair_tiled(), name="state"
+      shape=PAIR_SHAPE, dtype=FLOAT32, data=pair_tiled(), name="state"
     )
     state.is_variable = True
     add_reader(sg, state)

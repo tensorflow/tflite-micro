@@ -1013,6 +1013,25 @@ class _AlignedBufferT(tflite.BufferT):
     return tflite.BufferEnd(builder)
 
 
+def _without_empty_vectors(obj):
+  """Internal: returns a copy of an object API tree without empty fields.
+
+  The generated Pack() writes empty vectors and strings. The schema lets
+  them be absent, and the C++ object API omits them. Copy rather than
+  change obj, which the editor's objects still use.
+  """
+  copied = copy.copy(obj)
+  for name, value in list(vars(copied).items()):
+    if isinstance(value, (list, np.ndarray, str, bytes)):
+      if len(value) == 0:
+        setattr(copied, name, None)
+      elif isinstance(value, list) and hasattr(value[0], "Pack"):
+        setattr(copied, name, [_without_empty_vectors(v) for v in value])
+    elif hasattr(value, "Pack"):
+      setattr(copied, name, _without_empty_vectors(value))
+  return copied
+
+
 class _ModelCompiler:
   """Internal: compiles Model to flatbuffer with automatic bookkeeping."""
 
@@ -1062,7 +1081,8 @@ class _ModelCompiler:
 
     # Pack and return
     builder = flatbuffers.Builder(4 * 2**20)
-    builder.Finish(root.Pack(builder), file_identifier=_TFLITE_FILE_IDENTIFIER)
+    packed = _without_empty_vectors(root).Pack(builder)
+    builder.Finish(packed, file_identifier=_TFLITE_FILE_IDENTIFIER)
     return builder.Output()
 
   def _collect_operator_codes(self):

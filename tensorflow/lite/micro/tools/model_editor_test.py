@@ -318,6 +318,24 @@ class TestFileFormat(unittest.TestCase):
       self.assertEqual(len(starts), 6)
       self.assertEqual([s % 16 for s in starts], [0] * len(starts))
 
+  def test_build_omits_empty_vectors(self):
+    """build() omits empty vectors, as the C++ object API does."""
+    x = Tensor(shape=(1,), dtype=tflite.TensorType.INT8, name="x")
+    y = Tensor(shape=(1,), dtype=tflite.TensorType.INT8, name="y")
+    op = Operator(opcode=tflite.BuiltinOperator.ABS, inputs=[x], outputs=[y])
+    model = model_editor.read(
+      bytes(Model(subgraphs=[Subgraph(operators=[op])]).build())
+    )
+    # The editor exposes no setter for an operator's intermediates.
+    model.subgraphs[0].operators[0]._fb.intermediates = []
+    root = tflite.Model.GetRootAs(model.build())
+    self.assertTrue(root.MetadataIsNone())
+    self.assertTrue(root.Buffers(0).DataIsNone())
+    self.assertTrue(root.Subgraphs(0).InputsIsNone())
+    self.assertTrue(root.Subgraphs(0).Operators(0).IntermediatesIsNone())
+    # The editor's own objects keep their empty fields.
+    self.assertEqual(model.subgraphs[0].operators[0]._fb.intermediates, [])
+
 
 class TestOperatorIndex(unittest.TestCase):
   """Test that read() and build() set Operator.index."""
