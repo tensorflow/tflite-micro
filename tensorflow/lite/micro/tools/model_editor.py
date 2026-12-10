@@ -381,12 +381,29 @@ class OperatorCode:
 
   @property
   def builtin_code(self) -> tflite.BuiltinOperator:
-    """Builtin operator code."""
-    return self._fb.builtinCode
+    """Builtin operator code.
+
+    The schema stores the code in two fields. A converter older than
+    schema 3a writes only deprecated_builtin_code and leaves
+    builtin_code 0. A newer converter writes both, with
+    deprecated_builtin_code limited to
+    PLACEHOLDER_FOR_GREATER_OP_CODES. In either case the larger of the
+    two fields is the code.
+    """
+    return max(self._fb.builtinCode, self._fb.deprecatedBuiltinCode)
 
   @builtin_code.setter
   def builtin_code(self, value: tflite.BuiltinOperator):
+    # The schema's comments are unclear about whether a writer fills both
+    # fields: they describe each field as the one used for part of the
+    # range of codes. Take them to mean both, and limit
+    # deprecated_builtin_code to PLACEHOLDER_FOR_GREATER_OP_CODES, the
+    # largest value its byte holds. The TFLite converter writes the two
+    # fields the same way.
     self._fb.builtinCode = value
+    self._fb.deprecatedBuiltinCode = min(
+      value, tflite.BuiltinOperator.PLACEHOLDER_FOR_GREATER_OP_CODES
+    )
 
   @property
   def custom_code(self) -> Optional[str]:
@@ -1059,16 +1076,13 @@ class _ModelCompiler:
       for op in sg.operators:
         key = (op.opcode, op.custom_code)
         if key not in self._operator_codes:
-          # Reuse existing OperatorCodeT if available (preserves deprecated_builtin_code)
           if key in existing_opcodes:
             self._operator_codes[key] = existing_opcodes[key]._fb
           else:
-            # Create new OperatorCodeT for newly added operators
-            opcode = tflite.OperatorCodeT()
-            opcode.builtinCode = op.opcode
+            opcode = OperatorCode(builtin_code=op.opcode)
             if op.custom_code:
-              opcode.customCode = op.custom_code
-            self._operator_codes[key] = opcode
+              opcode.custom_code = op.custom_code
+            self._operator_codes[key] = opcode._fb
 
   def _compile_subgraph(self, sg: Subgraph) -> tflite.SubGraphT:
     """Compile subgraph using backing SubGraphT, preserving all fields."""
