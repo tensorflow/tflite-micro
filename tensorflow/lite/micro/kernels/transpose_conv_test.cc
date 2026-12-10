@@ -170,19 +170,17 @@ static const TfLiteConvParams common_conv_params = {
 template <typename T>
 TfLiteStatus InvokeTransposeConv(
     TfLiteTensor* tensors, int tensors_size, int output_length,
-    const TfLiteConvParams* conv_params, T* output_data
+    const TfLiteConvParams* conv_params, T* output_data,
 #ifdef USE_TFLM_COMPRESSION
-    ,
-    const CompressedTensorList* comp_list_p = nullptr
+    const CompressedTensorList* comp_list_p = nullptr,
 #endif  // USE_TFLM_COMPRESSION
-) {
+    const TFLMRegistration& registration = tflite::Register_TRANSPOSE_CONV()) {
   // TODO(b/358151309): support optional bias tensor
   int inputs_array_data[] = {4, 0, 1, 2, 3};
   TfLiteIntArray* inputs_array = IntArrayFromInts(inputs_array_data);
   int outputs_array_data[] = {1, 4};
   TfLiteIntArray* outputs_array = IntArrayFromInts(outputs_array_data);
 
-  const TFLMRegistration registration = tflite::Register_TRANSPOSE_CONV();
   micro::KernelRunner runner(registration, tensors, tensors_size, inputs_array,
                              outputs_array, conv_params
 #ifdef USE_TFLM_COMPRESSION
@@ -203,9 +201,10 @@ template <typename T, typename TF = void, typename TB = void>
 void ValidateTransposeConvGoldens(
     TfLiteTensor* tensors, int tensors_size, const T* expected_output_data,
     int output_length, const TfLiteConvParams* conv_params, T* output_data,
-    float tolerance = 1e-5f
+    float tolerance = 1e-5f,
+    const TFLMRegistration& registration = tflite::Register_TRANSPOSE_CONV()
 #ifdef USE_TFLM_COMPRESSION
-    ,
+        ,
     const TestCompressionInfo<TF>* filter_comp_info = nullptr,
     const TestCompressionInfo<TB>* bias_comp_info = nullptr
 #endif  // USE_TFLM_COMPRESSION
@@ -229,12 +228,11 @@ void ValidateTransposeConvGoldens(
 #endif  // USE_TFLM_COMPRESSION
 
   TfLiteStatus status = InvokeTransposeConv(
-      tensors, tensors_size, output_length, conv_params, output_data
+      tensors, tensors_size, output_length, conv_params, output_data,
 #ifdef USE_TFLM_COMPRESSION
-      ,
-      comp_list_p
+      comp_list_p,
 #endif  // USE_TFLM_COMPRESSION
-  );
+      registration);
   ASSERT_EQ(status, kTfLiteOk);
   for (int i = 0; i < output_length; ++i) {
     EXPECT_NEAR(expected_output_data[i], output_data[i], tolerance);
@@ -245,13 +243,12 @@ void TestTransposeConvFloat(
     int* input_dims_data, const float* input_data, int* filter_dims_data,
     const float* filter_data, int* bias_dims_data, const float* bias_data,
     int* output_dims_data, const float* expected_output_data,
-    const TfLiteConvParams* conv_params, float* output_data
+    const TfLiteConvParams* conv_params, float* output_data,
 #ifdef USE_TFLM_COMPRESSION
-    ,
     const TestCompressionInfo<const float>* filter_comp_info = nullptr,
-    const TestCompressionInfo<const float>* bias_comp_info = nullptr
+    const TestCompressionInfo<const float>* bias_comp_info = nullptr,
 #endif  // USE_TFLM_COMPRESSION
-) {
+    const TFLMRegistration& registration = tflite::Register_TRANSPOSE_CONV()) {
   TfLiteIntArray* input_dims = IntArrayFromInts(input_dims_data);
   TfLiteIntArray* filter_dims = IntArrayFromInts(filter_dims_data);
   TfLiteIntArray* bias_dims = IntArrayFromInts(bias_dims_data);
@@ -274,10 +271,11 @@ void TestTransposeConvFloat(
   };
 
   ValidateTransposeConvGoldens(tensors, tensors_size, expected_output_data,
-                               output_dims_count, conv_params, output_data
+                               output_dims_count, conv_params, output_data,
+                               1e-5f, registration
 #ifdef USE_TFLM_COMPRESSION
                                ,
-                               1e-5, filter_comp_info, bias_comp_info
+                               filter_comp_info, bias_comp_info
 #endif  // USE_TFLM_COMPRESSION
   );
 }
@@ -290,7 +288,8 @@ void TestTransposeConvQuantized(
     float* bias_scales, int* bias_zero_points, int* output_dims_data,
     const float* expected_output_data, int8_t* expected_output_quantized,
     float output_scale, int output_zero_point,
-    const TfLiteConvParams* conv_params, int8_t* output_data) {
+    const TfLiteConvParams* conv_params, int8_t* output_data,
+    const TFLMRegistration& registration = tflite::Register_TRANSPOSE_CONV()) {
   TfLiteIntArray* input_dims = IntArrayFromInts(input_dims_data);
   TfLiteIntArray* filter_dims = IntArrayFromInts(filter_dims_data);
   TfLiteIntArray* bias_dims = IntArrayFromInts(bias_dims_data);
@@ -324,7 +323,7 @@ void TestTransposeConvQuantized(
 
   ValidateTransposeConvGoldens(tensors, tensors_size, expected_output_quantized,
                                output_dims_count, conv_params, output_data,
-                               1.0f);
+                               1.0f, registration);
 }
 
 template <typename T>
@@ -336,7 +335,8 @@ void TestTransposeConvQuantized(
     float* bias_scales, int* bias_zero_points, int* output_dims_data,
     const float* expected_output_data, int16_t* expected_output_quantized,
     float output_scale, int output_zero_point,
-    const TfLiteConvParams* conv_params, int16_t* output_data) {
+    const TfLiteConvParams* conv_params, int16_t* output_data,
+    const TFLMRegistration& registration = tflite::Register_TRANSPOSE_CONV()) {
   TfLiteIntArray* input_dims = IntArrayFromInts(input_dims_data);
   TfLiteIntArray* filter_dims = IntArrayFromInts(filter_dims_data);
   TfLiteIntArray* bias_dims = IntArrayFromInts(bias_dims_data);
@@ -372,7 +372,7 @@ void TestTransposeConvQuantized(
   // error is more pronounced on the finer-grained 16-bit output.
   ValidateTransposeConvGoldens(tensors, tensors_size, expected_output_quantized,
                                output_dims_count, conv_params, output_data,
-                               4.0f);
+                               4.0f, registration);
 }
 
 #ifdef USE_TFLM_COMPRESSION
@@ -385,7 +385,8 @@ void TestTransposeConvQuantizedCompressed(
     TIO* output_quantized, float output_scale, int output_zero_point,
     const TfLiteConvParams* conv_params, const unsigned int tolerance,
     const TestCompressionQuantizedInfo<int8_t>* filter_comp_info,
-    const TestCompressionQuantizedInfo<TBIAS>* bias_comp_info) {
+    const TestCompressionQuantizedInfo<TBIAS>* bias_comp_info,
+    const TFLMRegistration& registration = tflite::Register_TRANSPOSE_CONV()) {
   // TODO(b/358151309): account for optional bias tensor
   // bool null_bias = comp_info->bias_data == nullptr ? true : false;
 
@@ -443,7 +444,8 @@ void TestTransposeConvQuantizedCompressed(
            output_scale, output_zero_point);
   ValidateTransposeConvGoldens(tensors, tensors_size, expected_output_quantized,
                                output_dims_count, conv_params, output_quantized,
-                               tolerance, filter_comp_info, bias_comp_info);
+                               tolerance, registration, filter_comp_info,
+                               bias_comp_info);
 }
 
 #endif  // USE_TFLM_COMPRESSION
@@ -911,6 +913,389 @@ TEST(TransposeConvTest,
       &bias_comp_info);
 }
 
+TEST(TransposeConvTest,
+     SimpleTestQuantizedPerChannelSingleChannelCompressedSpecializedInt8) {
+  const float input_scale = 16.0f / 255.0f;
+  const float output_scale = 2.0f;
+  const int input_zero_point = -128;
+  const int output_zero_point = -128;
+  float filter_scales[] = {
+      tflite::testing::kNumChannelsQ1,
+      9.0f / 127.0f,
+  };
+  int filter_zero_points[] = {
+      tflite::testing::kNumChannelsQ1,
+      0,
+  };
+  float bias_scales[std::extent<decltype(filter_scales)>::value] = {};
+  int bias_zero_points[std::extent<decltype(filter_scales)>::value] = {};
+
+  int8_t input_quantized[tflite::testing::kInputElementsQ1];
+  int8_t filter_quantized[tflite::testing::kFilterElementsQ1];
+  int32_t bias_quantized[tflite::testing::kBiasElementsQ1];
+  int8_t golden_quantized[tflite::testing::kOutputElementsQ1];
+  int8_t output_quantized[tflite::testing::kOutputElementsQ1];
+
+  tflite::testing::TestCompressionQuantizedInfo<int8_t> filter_comp_info = {};
+  tflite::testing::TestCompressionQuantizedInfo<int32_t> bias_comp_info = {};
+
+  filter_comp_info.scheme = tflite::CompressionScheme::kBinQuant;
+  filter_comp_info.value_table = filter_quantized;
+  filter_comp_info.value_table_stride =
+      tflite::testing::kFilterElementsQ1 / tflite::testing::kNumChannelsQ1;
+  filter_comp_info.bit_width = tflite::testing::kBinQuantFilterBitWidthQ1;
+  filter_comp_info.compressed = tflite::testing::kBinQuantFilterDataQ1;
+  filter_comp_info.data = tflite::testing::kFilterDataQ1;
+  filter_comp_info.dims_data = tflite::testing::kFilterShapeQ1;
+  filter_comp_info.scales = filter_scales;
+  filter_comp_info.zero_points = filter_zero_points;
+
+  bias_comp_info.scheme = tflite::CompressionScheme::kBinQuant;
+  bias_comp_info.value_table = bias_quantized;
+  bias_comp_info.value_table_stride =
+      tflite::testing::kBiasElementsQ1 / tflite::testing::kNumChannelsQ1;
+  bias_comp_info.bit_width = tflite::testing::kBinQuantBiasBitWidthQ1;
+  bias_comp_info.compressed = tflite::testing::kBinQuantBiasDataQ1;
+  bias_comp_info.data = tflite::testing::kBiasDataQ1;
+  bias_comp_info.dims_data = tflite::testing::kBiasShapeQ1;
+  bias_comp_info.scales = bias_scales;
+  bias_comp_info.zero_points = bias_zero_points;
+
+  tflite::testing::TestTransposeConvQuantizedCompressed(
+      tflite::testing::kInputShapeQ1, tflite::testing::kInputDataQ1,
+      input_quantized, input_scale, input_zero_point,
+      tflite::testing::kOutputShapeQ1, tflite::testing::kGoldenDataQ1,
+      golden_quantized, output_quantized, output_scale, output_zero_point,
+      &tflite::testing::common_conv_params, 0, &filter_comp_info,
+      &bias_comp_info, tflite::Register_TRANSPOSE_CONV_INT8());
+}
+
+TEST(
+    TransposeConvTest,
+    SimpleBiasTestQuantizedPerChannelBias64MultiChannelCompressedSpecializedInt16) {
+  const float input_scale = 4.0f / 127.0f;
+  const float output_scale = 128.0f / 65536.0f;
+  const int input_zero_point = 0;
+  const int output_zero_point = 0;
+  float filter_scales[] = {
+      tflite::testing::kNumChannelsQ2,
+      7.0f / 127.0f,
+      8.0f / 127.0f,
+  };
+  int filter_zero_points[] = {
+      tflite::testing::kNumChannelsQ2,
+      0,
+      0,
+  };
+  float bias_scales[std::extent<decltype(filter_scales)>::value] = {};
+  int bias_zero_points[std::extent<decltype(filter_scales)>::value] = {};
+
+  int16_t input_quantized[tflite::testing::kInputElementsQ2];
+  int8_t filter_quantized[tflite::testing::kBinQuantFilterValueTableElementsQ2];
+  int64_t bias_quantized[tflite::testing::kBiasElementsQ2];
+  int16_t golden_quantized[tflite::testing::kOutputElementsQ2];
+  int16_t output_quantized[tflite::testing::kOutputElementsQ2];
+
+  tflite::testing::TestCompressionQuantizedInfo<int8_t> filter_comp_info = {};
+  tflite::testing::TestCompressionQuantizedInfo<int64_t> bias_comp_info = {};
+
+  filter_comp_info.scheme = tflite::CompressionScheme::kBinQuant;
+  filter_comp_info.value_table = filter_quantized;
+  filter_comp_info.value_table_stride =
+      tflite::testing::kBinQuantFilterValueTableElementsQ2 /
+      tflite::testing::kNumChannelsQ2;
+  filter_comp_info.bit_width = tflite::testing::kBinQuantFilterBitWidthQ2;
+  filter_comp_info.compressed = tflite::testing::kBinQuantFilterDataQ2;
+  filter_comp_info.data = tflite::testing::kBinQuantFilterValueTableQ2;
+  filter_comp_info.dims_data = tflite::testing::kFilterShapeQ2;
+  filter_comp_info.scales = filter_scales;
+  filter_comp_info.zero_points = filter_zero_points;
+
+  bias_comp_info.scheme = tflite::CompressionScheme::kBinQuant;
+  bias_comp_info.value_table = bias_quantized;
+  bias_comp_info.value_table_stride =
+      tflite::testing::kBiasElementsQ2 / tflite::testing::kNumChannelsQ2;
+  bias_comp_info.bit_width = tflite::testing::kBinQuantBiasBitWidthQ2;
+  bias_comp_info.compressed = tflite::testing::kBinQuantBiasDataQ2;
+  bias_comp_info.data = tflite::testing::kBiasDataQ2;
+  bias_comp_info.dims_data = tflite::testing::kBiasShapeQ2;
+  bias_comp_info.scales = bias_scales;
+  bias_comp_info.zero_points = bias_zero_points;
+
+  tflite::testing::TestTransposeConvQuantizedCompressed(
+      tflite::testing::kInputShapeQ2, tflite::testing::kInputDataQ2,
+      input_quantized, input_scale, input_zero_point,
+      tflite::testing::kOutputShapeQ2, tflite::testing::kGoldenDataQ2,
+      golden_quantized, output_quantized, output_scale, output_zero_point,
+      &tflite::testing::common_conv_params, 81, &filter_comp_info,
+      &bias_comp_info, tflite::Register_TRANSPOSE_CONV_INT16());
+}
+
 #endif  // USE_TFLM_COMPRESSION
+
+TEST(TransposeConvTest, SimpleTestFloatSpecialized) {
+  float output_data[tflite::testing::kOutputElements];
+
+  tflite::testing::TestTransposeConvFloat(
+      tflite::testing::kInputShape, tflite::testing::kInputData,
+      tflite::testing::kFilterShape, tflite::testing::kFilterData,
+      tflite::testing::kBiasShape, tflite::testing::kBiasData,
+      tflite::testing::kOutputShape, tflite::testing::kGoldenData,
+      &tflite::testing::common_conv_params, output_data,
+#ifdef USE_TFLM_COMPRESSION
+      nullptr, nullptr,
+#endif  // USE_TFLM_COMPRESSION
+      tflite::Register_TRANSPOSE_CONV_FLOAT32());
+}
+
+TEST(TransposeConvTest, FusedReluFloatSpecialized) {
+  float output_data[tflite::testing::kOutputElements];
+  float golden_data[] = {29,  24,  0, 0, 99,  72,  0,   0,
+                         207, 186, 0, 0, 263, 292, 141, 0};
+  int filter_shape[] = {4, 1, 3, 3, 1};
+  float filter_data[] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+  int input_shape[] = {4, 1, 4, 4, 1};
+  float input_data[] = {1, 2,  -3,  -4,  5,  6,  -7, -8,
+                        9, 10, -11, -12, 13, 14, 15, 16};
+  TfLiteConvParams conv_params = {kTfLitePaddingSame,  // padding
+                                  1,                   // stride_width
+                                  1,                   // stride_height
+                                  kTfLiteActRelu,
+                                  1,
+                                  1,
+                                  kTfLiteNoType};
+
+  tflite::testing::TestTransposeConvFloat(
+      input_shape, input_data, filter_shape, filter_data,
+      tflite::testing::kBiasShape, tflite::testing::kBiasData,
+      tflite::testing::kOutputShape, golden_data, &conv_params, output_data,
+#ifdef USE_TFLM_COMPRESSION
+      nullptr, nullptr,
+#endif  // USE_TFLM_COMPRESSION
+      tflite::Register_TRANSPOSE_CONV_FLOAT32());
+}
+
+TEST(TransposeConvTest, SimpleTestQuantizedPerChannelSpecializedInt8) {
+  int8_t output_data[tflite::testing::kOutputElements];
+
+  const float input_scale = 0.5f;
+  const float output_scale = 30.0f;
+  const float filter_scale = 1.0f;
+  const int input_zero_point = 0;
+  const int output_zero_point = 0;
+
+  int8_t input_quantized[tflite::testing::kInputElements];
+  int8_t filter_quantized[tflite::testing::kFilterElements];
+  int32_t bias_quantized[tflite::testing::kBiasElements];
+  int8_t golden_quantized[tflite::testing::kOutputElements];
+  int zero_points[tflite::testing::kBiasElements + 1];
+  float scales[tflite::testing::kBiasElements + 1];
+
+  tflite::testing::TestTransposeConvQuantized(
+      tflite::testing::kInputShape, tflite::testing::kInputData,
+      input_quantized, input_scale, input_zero_point,
+      tflite::testing::kFilterShape, tflite::testing::kFilterData,
+      filter_quantized, filter_scale, tflite::testing::kBiasShape,
+      tflite::testing::kBiasData, bias_quantized, scales, zero_points,
+      tflite::testing::kOutputShape, tflite::testing::kGoldenData,
+      golden_quantized, output_scale, output_zero_point,
+      &tflite::testing::common_conv_params, output_data,
+      tflite::Register_TRANSPOSE_CONV_INT8());
+}
+
+TEST(TransposeConvTest, SimpleTestQuantized16x8PerChannelSpecializedInt16) {
+  int16_t output_data[tflite::testing::kOutputElements];
+
+  const float input_scale = 1.0f;
+  const float output_scale = 1.0f;
+  const float filter_scale = 1.0f;
+  const int input_zero_point = 0;
+  const int output_zero_point = 0;
+
+  int16_t input_quantized[tflite::testing::kInputElements];
+  int8_t filter_quantized[tflite::testing::kFilterElements];
+  std::int64_t bias_quantized[tflite::testing::kBiasElements];
+  int16_t golden_quantized[tflite::testing::kOutputElements];
+  int zero_points[tflite::testing::kBiasElements + 1];
+  float scales[tflite::testing::kBiasElements + 1];
+
+  tflite::testing::TestTransposeConvQuantized(
+      tflite::testing::kInputShape, tflite::testing::kInputData,
+      input_quantized, input_scale, input_zero_point,
+      tflite::testing::kFilterShape, tflite::testing::kFilterData,
+      filter_quantized, filter_scale, tflite::testing::kBiasShape,
+      tflite::testing::kBiasData, bias_quantized, scales, zero_points,
+      tflite::testing::kOutputShape, tflite::testing::kGoldenData,
+      golden_quantized, output_scale, output_zero_point,
+      &tflite::testing::common_conv_params, output_data,
+      tflite::Register_TRANSPOSE_CONV_INT16());
+}
+
+TEST(TransposeConvTest,
+     SimpleTestQuantized16x8PerChannelWithInt16BiasSpecializedInt16) {
+  int16_t output_data[tflite::testing::kOutputElements];
+
+  const float input_scale = 1.0f;
+  const float output_scale = 1.0f;
+  const float filter_scale = 1.0f;
+  const int input_zero_point = 0;
+  const int output_zero_point = 0;
+
+  int16_t input_quantized[tflite::testing::kInputElements];
+  int8_t filter_quantized[tflite::testing::kFilterElements];
+  int16_t bias_quantized[tflite::testing::kBiasElements];
+  int16_t golden_quantized[tflite::testing::kOutputElements];
+  int zero_points[tflite::testing::kBiasElements + 1];
+  float scales[tflite::testing::kBiasElements + 1];
+
+  tflite::testing::TestTransposeConvQuantized(
+      tflite::testing::kInputShape, tflite::testing::kInputData,
+      input_quantized, input_scale, input_zero_point,
+      tflite::testing::kFilterShape, tflite::testing::kFilterData,
+      filter_quantized, filter_scale, tflite::testing::kBiasShape,
+      tflite::testing::kBiasData, bias_quantized, scales, zero_points,
+      tflite::testing::kOutputShape, tflite::testing::kGoldenData,
+      golden_quantized, output_scale, output_zero_point,
+      &tflite::testing::common_conv_params, output_data,
+      tflite::Register_TRANSPOSE_CONV_INT16());
+}
+
+#if defined(XTENSA)
+namespace tflite {
+namespace testing {
+namespace {
+
+template <typename T>
+TfLiteTensor CreatePrepareTestTensor(T* data, TfLiteIntArray* dims,
+                                     const float scale) {
+  if constexpr (std::is_same<T, float>::value) {
+    return CreateTensor(data, dims);
+  }
+  return CreateQuantizedTensor(data, dims, scale, 0);
+}
+
+template <typename InputT, typename FilterT, typename BiasT, typename OutputT>
+void ExpectTransposeConvPrepareFailure(const TFLMRegistration& registration,
+                                       bool expect_generic_ok = true) {
+  auto run_prepare = [](const TFLMRegistration& reg) -> TfLiteStatus {
+    int input_shape[] = {4, 1, 2, 2, 1};
+    int filter_shape[] = {4, 1, 2, 2, 1};
+    int bias_shape[] = {1, 1};
+    int output_shape[] = {4, 1, 2, 2, 1};
+    int output_shape_dims_data[] = {1, 0};
+
+    InputT input_data[4] = {};
+    FilterT filter_data[4] = {};
+    BiasT bias_data[1] = {};
+    OutputT output_data[4] = {};
+    int32_t* output_shape_tensor = nullptr;
+
+    float filter_scales[] = {1, 0.5f};
+    int filter_zero_points[] = {1, 0};
+    TfLiteAffineQuantization filter_quant = {};
+    TfLiteTensor filter_tensor =
+        CreateTensor(filter_data, IntArrayFromInts(filter_shape));
+    if constexpr (!std::is_same<FilterT, float>::value) {
+      filter_quant.scale = FloatArrayFromFloats(filter_scales);
+      filter_quant.zero_point = IntArrayFromInts(filter_zero_points);
+      filter_quant.quantized_dimension = kTransposeConvQuantizedDimension;
+      filter_tensor.params = {0.5f, 0};
+      filter_tensor.quantization = {kTfLiteAffineQuantization, &filter_quant};
+    }
+
+    TfLiteTensor tensors[] = {
+        CreateTensor(output_shape_tensor,
+                     IntArrayFromInts(output_shape_dims_data)),
+        filter_tensor,
+        CreatePrepareTestTensor(input_data, IntArrayFromInts(input_shape),
+                                0.5f),
+        CreatePrepareTestTensor(bias_data, IntArrayFromInts(bias_shape), 0.25f),
+        CreatePrepareTestTensor(output_data, IntArrayFromInts(output_shape),
+                                1.0f),
+    };
+
+    int inputs_array_data[] = {4, 0, 1, 2, 3};
+    TfLiteIntArray* inputs_array = IntArrayFromInts(inputs_array_data);
+    int outputs_array_data[] = {1, 4};
+    TfLiteIntArray* outputs_array = IntArrayFromInts(outputs_array_data);
+
+    TfLiteTransposeConvParams params = {kTfLitePaddingSame, 1, 1,
+                                        kTfLiteActNone, kTfLiteNoType};
+    micro::KernelRunner runner(reg, tensors, 5, inputs_array, outputs_array,
+                               &params);
+    const char* init_data = reinterpret_cast<const char*>(&params);
+    return runner.InitAndPrepare(init_data);
+  };
+
+  if (expect_generic_ok) {
+    EXPECT_EQ(kTfLiteOk, run_prepare(tflite::Register_TRANSPOSE_CONV()));
+  }
+  EXPECT_NE(kTfLiteOk, run_prepare(registration));
+}
+
+}  // namespace
+}  // namespace testing
+}  // namespace tflite
+
+TEST(TransposeConvTest, SpecializedInt16RejectsInt8) {
+  tflite::testing::ExpectTransposeConvPrepareFailure<int8_t, int8_t, int32_t,
+                                                     int8_t>(
+      tflite::Register_TRANSPOSE_CONV_INT16());
+}
+
+TEST(TransposeConvTest, SpecializedInt8RejectsInt16) {
+  tflite::testing::ExpectTransposeConvPrepareFailure<int16_t, int8_t, int64_t,
+                                                     int16_t>(
+      tflite::Register_TRANSPOSE_CONV_INT8());
+}
+
+TEST(TransposeConvTest, SpecializedFloat32RejectsInt16) {
+  tflite::testing::ExpectTransposeConvPrepareFailure<int16_t, int8_t, int64_t,
+                                                     int16_t>(
+      tflite::Register_TRANSPOSE_CONV_FLOAT32());
+}
+
+TEST(TransposeConvTest, SpecializedInt8RejectsFloat32) {
+  tflite::testing::ExpectTransposeConvPrepareFailure<float, float, float,
+                                                     float>(
+      tflite::Register_TRANSPOSE_CONV_INT8());
+}
+
+TEST(TransposeConvTest, SpecializedInt16RejectsFloat32) {
+  tflite::testing::ExpectTransposeConvPrepareFailure<float, float, float,
+                                                     float>(
+      tflite::Register_TRANSPOSE_CONV_INT16());
+}
+
+TEST(TransposeConvTest, SpecializedInt16RejectsInt32Bias) {
+  tflite::testing::ExpectTransposeConvPrepareFailure<int16_t, int8_t, int32_t,
+                                                     int16_t>(
+      tflite::Register_TRANSPOSE_CONV_INT16());
+}
+
+TEST(TransposeConvTest, SpecializedInt8RejectsInt64Bias) {
+  tflite::testing::ExpectTransposeConvPrepareFailure<int8_t, int8_t, int64_t,
+                                                     int8_t>(
+      tflite::Register_TRANSPOSE_CONV_INT8());
+}
+
+TEST(TransposeConvTest, SpecializedFloat32RejectsInt32Bias) {
+  tflite::testing::ExpectTransposeConvPrepareFailure<float, float, int32_t,
+                                                     float>(
+      tflite::Register_TRANSPOSE_CONV_FLOAT32());
+}
+
+TEST(TransposeConvTest, SpecializedInt16RejectsMismatchedOutputType) {
+  tflite::testing::ExpectTransposeConvPrepareFailure<int16_t, int8_t, int64_t,
+                                                     int8_t>(
+      tflite::Register_TRANSPOSE_CONV_INT16(), false);
+}
+
+TEST(TransposeConvTest, SpecializedInt16RejectsFloatFilter) {
+  tflite::testing::ExpectTransposeConvPrepareFailure<int16_t, float, int64_t,
+                                                     int16_t>(
+      tflite::Register_TRANSPOSE_CONV_INT16(), false);
+}
+#endif  // defined(XTENSA)
 
 TF_LITE_MICRO_TESTS_MAIN
