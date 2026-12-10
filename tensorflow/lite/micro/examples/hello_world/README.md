@@ -55,22 +55,19 @@ with the model and sample inputs.
 ## Train your own model
 
 So far you have used an existing trained model to run inference on
-microcontrollers. If you wish to train your own model, here are the scripts 
-that can help you to achieve that. 
+microcontrollers. To train your own model, install TensorFlow and NumPy in your
+Python environment and run `train.py` from the repository root.
 
 ```bash
-bazel build tensorflow/lite/micro/examples/hello_world:train
+python3 -m pip install tensorflow numpy
+python3 tensorflow/lite/micro/examples/hello_world/train.py \
+  --save_tf_model --save_dir=/tmp/model_created
 ```
-And to run it
-```bash
-bazel-bin/tensorflow/lite/micro/examples/hello_world/train --save_tf_model 
---save_dir=/tmp/model_created/
-```
-The above script will create a TF model and TFlite model inside the 
-`/tmp/model_created` directory. 
 
-Now the above model is a `float` model. This means it can take floating point input
-and can produce floating point output. 
+The script trains for 500 epochs by default. Add `--epochs 1` for a quick check
+of the training command. It saves `hello_world_float.tflite`, a model with
+floating-point inputs and outputs, in `/tmp/model_created`. The
+`--save_tf_model` flag also saves the Keras model as `model.keras`.
 
 If we want a fully quantized model we can use the `ptq.py` script inside the 
 quantization directory. The `ptq.py` script can take a floating point TF model 
