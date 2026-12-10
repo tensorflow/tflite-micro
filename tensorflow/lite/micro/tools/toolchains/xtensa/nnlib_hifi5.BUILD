@@ -56,4 +56,8 @@ cc_library(
         "include",
         "include/nnlib",
     ],
+    local_defines = select({
+        "@tflite_micro//tensorflow/lite/micro:with_single_rounding_enabled": ["TFLITE_SINGLE_ROUNDING=1"],
+        "//conditions:default": ["TFLITE_SINGLE_ROUNDING=0"],
+    }),
 )

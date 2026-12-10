@@ -1,4 +1,5 @@
 load("@bazel_skylib//:bzl_library.bzl", "bzl_library")
+load("@bazel_skylib//rules:common_settings.bzl", "bool_flag")
 load(
     "//tensorflow/lite/micro:build_def.bzl",
     "tflm_cc_library",
@@ -19,6 +20,20 @@ package(
 package_group(
     name = "micro",
     packages = ["//tensorflow/lite/micro/..."],
+)
+
+bool_flag(
+    name = "with_single_rounding",
+    build_setting_default = True,
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "with_single_rounding_enabled",
+    flag_values = {
+        ":with_single_rounding": "True",
+    },
+    visibility = ["//visibility:public"],
 )
 
 tflm_cc_library(
