@@ -825,6 +825,232 @@ void SvdfQuantized1x16Input64x1OutputReluShouldMatchGolden() {
       sizeof(tflite::testing::golden_output_relu_16x1x1) / sizeof(float));
 }
 
+void TestFloatSvdfRank3(int chunk_steps,
+                        const float* bias_data = bias_data_2x2x10) {
+  constexpr int kBatch = 2, kUnits = 4, kInput = 2, kMemory = 10, kRank = 2;
+  constexpr int kFilters = kUnits * kRank, kTotalSteps = 10;
+
+  float input_data[kBatch * kTotalSteps * kInput];
+  float output_data[kBatch * kTotalSteps * kUnits];
+  float state[kBatch * kMemory * kFilters];
+  memcpy(state, initial_activation_state_data_2x2x10, sizeof(state));
+
+  int in_dims[] = {3, kBatch, chunk_steps, kInput};
+  int wf_dims[] = {2, kFilters, kInput};
+  int wt_dims[] = {2, kFilters, kMemory};
+  int bias_dims[] = {1, kUnits};
+  int state_dims[] = {2, kBatch, kMemory * kFilters};
+  int out_dims[] = {3, kBatch, chunk_steps, kUnits};
+  TfLiteTensor tensors[] = {
+      CreateTensor(input_data, IntArrayFromInts(in_dims)),
+      CreateTensor(feature_weights_data_2x2x10, IntArrayFromInts(wf_dims)),
+      CreateTensor(time_weights_data_2x2x10, IntArrayFromInts(wt_dims)),
+      CreateTensor(bias_data, IntArrayFromInts(bias_dims)),
+      CreateTensor(state, IntArrayFromInts(state_dims), /*is_variable=*/true),
+      CreateTensor(output_data, IntArrayFromInts(out_dims)),
+  };
+  tensors[1].allocation_type = kTfLiteMmapRo;
+
+  TfLiteSVDFParams params = {kRank, kTfLiteActNone, false};
+  int inputs_arr[] = {5, 0, 1, 2, 3, 4}, outputs_arr[] = {1, 5};
+  micro::KernelRunner runner(Register_SVDF(), tensors, 6,
+                             IntArrayFromInts(inputs_arr),
+                             IntArrayFromInts(outputs_arr), &params);
+  EXPECT_EQ(kTfLiteOk, runner.InitAndPrepare());
+  EXPECT_TRUE(runner.ValidateTempBufferDeallocated());
+
+  for (int t0 = 0; t0 < kTotalSteps; t0 += chunk_steps) {
+    for (int b = 0; b < kBatch; ++b) {
+      for (int t = 0; t < chunk_steps; ++t) {
+        for (int k = 0; k < kInput; ++k) {
+          input_data[(b * chunk_steps + t) * kInput + k] =
+              input_data_2x2x10[((t0 + t) * kBatch + b) * kInput + k];
+        }
+      }
+    }
+    for (float& v : output_data) {
+      v = 99.0f;
+    }
+    EXPECT_EQ(kTfLiteOk, runner.Invoke());
+    for (int b = 0; b < kBatch; ++b) {
+      for (int t = 0; t < chunk_steps; ++t) {
+        for (int u = 0; u < kUnits; ++u) {
+          const float expected =
+              golden_output_2x2x10[((t0 + t) * kBatch + b) * kUnits + u] +
+              (bias_data != nullptr ? bias_data[u] : 0.0f);
+          EXPECT_NEAR(expected, output_data[(b * chunk_steps + t) * kUnits + u],
+                      1e-5f);
+        }
+      }
+    }
+  }
+  EXPECT_TRUE(runner.ValidateTempBufferDeallocated());
+}
+
+template <typename T, int kBatch, int kUnits, int kInput, int kMemory,
+          int kRank, int kTotalSteps>
+void TestQuantizedSvdfRank3MatchesRank2(
+    int chunk_steps, const TFLMRegistration& registration,
+    TfLiteFusedActivation activation, const float* input_f,
+    const float* feature_f, const float* time_f, const float* bias_f,
+    const float* init_state_f, float input_scale, int input_zp,
+    float feature_scale, float time_scale, float state_scale, int state_zp,
+    float output_scale, int output_zp) {
+  constexpr int kFilters = kUnits * kRank;
+  constexpr int kStateSize = kBatch * kMemory * kFilters;
+
+  int8_t input_seq[kTotalSteps * kBatch * kInput];
+  tflite::Quantize(input_f, input_seq, kTotalSteps * kBatch * kInput,
+                   input_scale, input_zp);
+
+  int wf_dims[] = {2, kFilters, kInput};
+  int wt_dims[] = {2, kFilters, kMemory};
+  int bias_dims[] = {1, kUnits};
+  int state_dims[] = {2, kBatch, kMemory * kFilters};
+  int inputs_arr[] = {5, 0, 1, 2, 3, 4}, outputs_arr[] = {1, 5};
+  TfLiteSVDFParams params = {kRank, activation, false};
+
+  // Run rank-2 (pass 0) and rank-3 (pass 1) in separate loop scopes to keep
+  // KernelRunner's static arena disjoint and re-quantize feature weights per
+  // pass so Hexagon's in-place weight interleaving cannot leak across passes.
+  int8_t ref_out[kBatch * kTotalSteps * kUnits];
+  T state2[kStateSize];
+  T state3[kStateSize];
+  for (int pass = 0; pass < 2; ++pass) {
+    int8_t feature_q[kFilters * kInput];
+    T time_q[kFilters * kMemory];
+    int32_t bias_q[kUnits];
+    int8_t in_buf[kBatch * kTotalSteps * kInput];
+    int8_t out_buf[kBatch * kTotalSteps * kUnits];
+    int in_dims[4] = {2, kBatch, kInput, 0};
+    int out_dims[4] = {2, kBatch, kUnits, 0};
+    if (pass == 1) {
+      in_dims[0] = 3;
+      in_dims[2] = chunk_steps;
+      in_dims[3] = kInput;
+      out_dims[0] = 3;
+      out_dims[2] = chunk_steps;
+      out_dims[3] = kUnits;
+    }
+    TfLiteTensor tensors[] = {
+        CreateQuantizedTensor(in_buf, IntArrayFromInts(in_dims), input_scale,
+                              input_zp),
+        CreateQuantizedTensor(feature_f, feature_q, IntArrayFromInts(wf_dims),
+                              feature_scale, 0),
+        CreateQuantizedTensor(time_f, time_q, IntArrayFromInts(wt_dims),
+                              time_scale, 0),
+        CreateQuantizedBiasTensor(bias_f, bias_q, IntArrayFromInts(bias_dims),
+                                  time_scale, state_scale),
+        CreateQuantizedTensor(init_state_f, pass == 0 ? state2 : state3,
+                              IntArrayFromInts(state_dims), state_scale,
+                              state_zp, /*is_variable=*/true),
+        CreateQuantizedTensor(out_buf, IntArrayFromInts(out_dims), output_scale,
+                              output_zp),
+    };
+    tensors[1].allocation_type = kTfLiteMmapRo;
+    micro::KernelRunner runner(registration, tensors, 6,
+                               IntArrayFromInts(inputs_arr),
+                               IntArrayFromInts(outputs_arr), &params);
+    EXPECT_EQ(kTfLiteOk, runner.InitAndPrepare());
+    EXPECT_TRUE(runner.ValidateTempBufferDeallocated());
+    if (pass == 0) {
+      for (int t = 0; t < kTotalSteps; ++t) {
+        memcpy(in_buf, input_seq + static_cast<size_t>(t) * kBatch * kInput,
+               static_cast<size_t>(kBatch) * kInput);
+        EXPECT_EQ(kTfLiteOk, runner.Invoke());
+        for (int b = 0; b < kBatch; ++b) {
+          memcpy(ref_out + (static_cast<size_t>(b) * kTotalSteps + t) * kUnits,
+                 out_buf + static_cast<size_t>(b) * kUnits, kUnits);
+        }
+      }
+    } else {
+      for (int t0 = 0; t0 < kTotalSteps; t0 += chunk_steps) {
+        for (int b = 0; b < kBatch; ++b) {
+          for (int t = 0; t < chunk_steps; ++t) {
+            memcpy(
+                in_buf + (static_cast<size_t>(b) * chunk_steps + t) * kInput,
+                input_seq + (static_cast<size_t>(t0 + t) * kBatch + b) * kInput,
+                kInput);
+          }
+        }
+        EXPECT_EQ(kTfLiteOk, runner.Invoke());
+        for (int b = 0; b < kBatch; ++b) {
+          for (int t = 0; t < chunk_steps; ++t) {
+            for (int u = 0; u < kUnits; ++u) {
+              EXPECT_EQ(ref_out[(b * kTotalSteps + t0 + t) * kUnits + u],
+                        out_buf[(b * chunk_steps + t) * kUnits + u]);
+            }
+          }
+        }
+      }
+    }
+    EXPECT_TRUE(runner.ValidateTempBufferDeallocated());
+  }
+  for (int i = 0; i < kStateSize; ++i) {
+    EXPECT_EQ(state2[i], state3[i]);
+  }
+}
+
+template <typename T>
+void TestQuantized2x2x10SvdfRank3(int chunk_steps,
+                                  const TFLMRegistration& registration,
+                                  int input_zp = 0, int state_zp = 0,
+                                  int output_zp = 0) {
+  TestQuantizedSvdfRank3MatchesRank2<T, 2, 4, 2, 10, 2, 10>(
+      chunk_steps, registration, kTfLiteActRelu, input_data_2x2x10,
+      feature_weights_data_2x2x10, time_weights_data_2x2x10, bias_data_2x2x10,
+      initial_activation_state_data_2x2x10,
+      2.5f / std::numeric_limits<int8_t>::max(), input_zp,
+      1.0f / std::numeric_limits<int8_t>::max(),
+      1.0f / std::numeric_limits<T>::max(),
+      1.49f / std::numeric_limits<T>::max(), state_zp,
+      1.0f / std::numeric_limits<int8_t>::max(), output_zp);
+}
+
+void ExpectInvalidSvdfPrepare(int* in_dims, int* out_dims, bool quantized) {
+  int wf_dims[] = {2, 2, 2}, wt_dims[] = {2, 2, 4};
+  int bias_dims[] = {1, 2}, state_dims[] = {2, 1, 8};
+  int inputs_arr[] = {5, 0, 1, 2, 3, 4}, outputs_arr[] = {1, 5};
+  TfLiteSVDFParams params = {1, kTfLiteActNone, false};
+  if (!quantized) {
+    float in[16] = {}, wf[4] = {}, wt[8] = {}, bias[2] = {}, state[8] = {},
+          out[16] = {};
+    TfLiteTensor tensors[] = {
+        CreateTensor(in, IntArrayFromInts(in_dims)),
+        CreateTensor(wf, IntArrayFromInts(wf_dims)),
+        CreateTensor(wt, IntArrayFromInts(wt_dims)),
+        CreateTensor(bias, IntArrayFromInts(bias_dims)),
+        CreateTensor(state, IntArrayFromInts(state_dims), /*is_variable=*/true),
+        CreateTensor(out, IntArrayFromInts(out_dims)),
+    };
+    tensors[1].allocation_type = kTfLiteMmapRo;
+    micro::KernelRunner runner(Register_SVDF(), tensors, 6,
+                               IntArrayFromInts(inputs_arr),
+                               IntArrayFromInts(outputs_arr), &params);
+    EXPECT_EQ(kTfLiteError, runner.InitAndPrepare());
+  } else {
+    int8_t in[16] = {}, wf[4] = {}, out[16] = {};
+    int16_t wt[8] = {}, state[8] = {};
+    int32_t bias[2] = {};
+    float bias_f[2] = {};
+    TfLiteTensor tensors[] = {
+        CreateQuantizedTensor(in, IntArrayFromInts(in_dims), 0.1f, 0),
+        CreateQuantizedTensor(wf, IntArrayFromInts(wf_dims), 0.1f, 0),
+        CreateQuantizedTensor(wt, IntArrayFromInts(wt_dims), 0.01f, 0),
+        CreateQuantizedBiasTensor(bias_f, bias, IntArrayFromInts(bias_dims),
+                                  0.01f, 0.01f),
+        CreateQuantizedTensor(state, IntArrayFromInts(state_dims), 0.01f, 0,
+                              /*is_variable=*/true),
+        CreateQuantizedTensor(out, IntArrayFromInts(out_dims), 0.1f, 0),
+    };
+    tensors[1].allocation_type = kTfLiteMmapRo;
+    micro::KernelRunner runner(Register_SVDF_INT8(), tensors, 6,
+                               IntArrayFromInts(inputs_arr),
+                               IntArrayFromInts(outputs_arr), &params);
+    EXPECT_EQ(kTfLiteError, runner.InitAndPrepare());
+  }
+}
+
 }  // namespace
 }  // namespace testing
 }  // namespace tflite
@@ -959,6 +1185,73 @@ TEST(SvdfTest, SvdfQuantized1x16Input64x1OutputReluShouldMatchGoldenInt8) {
 TEST(SvdfTest, SvdfQuantized1x16Input64x1OutputReluShouldMatchGoldenInt16) {
   tflite::testing::SvdfQuantized1x16Input64x1OutputReluShouldMatchGolden<
       int16_t>();
+}
+
+TEST(SvdfTest, SvdfFloatRank3ShouldMatchGolden) {
+  const float nonzero_bias[] = {0.1f, -0.2f, 0.3f, -0.4f};
+  tflite::testing::TestFloatSvdfRank3(/*chunk_steps=*/10);
+  tflite::testing::TestFloatSvdfRank3(/*chunk_steps=*/5, nonzero_bias);
+  tflite::testing::TestFloatSvdfRank3(/*chunk_steps=*/5, /*bias_data=*/nullptr);
+}
+
+#if !defined(HEXAGON)
+TEST(SvdfTest, SvdfQuantizedRank3ShouldMatchRank2Int8) {
+  tflite::testing::TestQuantized2x2x10SvdfRank3<int8_t>(
+      /*chunk_steps=*/10, tflite::Register_SVDF());
+  tflite::testing::TestQuantized2x2x10SvdfRank3<int8_t>(
+      /*chunk_steps=*/5, tflite::Register_SVDF(), /*input_zp=*/2,
+      /*state_zp=*/-5, /*output_zp=*/-13);
+}
+#endif
+
+TEST(SvdfTest, SvdfQuantizedRank3ShouldMatchRank2Int16) {
+  tflite::testing::TestQuantized2x2x10SvdfRank3<int16_t>(
+      /*chunk_steps=*/10, tflite::Register_SVDF());
+  tflite::testing::TestQuantized2x2x10SvdfRank3<int16_t>(
+      /*chunk_steps=*/5, tflite::Register_SVDF_INT8(), /*input_zp=*/2,
+      /*state_zp=*/0, /*output_zp=*/-13);
+}
+
+// Exercises Hexagon-optimizable dims (filters%4==0, input%8==0, memory%4==0).
+TEST(SvdfTest, SvdfQuantizedRank3HexagonDimsShouldMatchRank2Int16) {
+  float in_f[32], wf_f[32], wt_f[16], bias_f[4], state_f[16];
+  for (int i = 0; i < 32; ++i) {
+    in_f[i] = static_cast<float>((i % 7) - 3) * 0.25f;
+    wf_f[i] = static_cast<float>(((i * 3) % 9) - 4) * 0.125f;
+  }
+  for (int i = 0; i < 16; ++i) {
+    wt_f[i] = static_cast<float>(((i * 5) % 7) - 3) * 0.1f;
+    state_f[i] = static_cast<float>((i % 5) - 2) * 0.2f;
+  }
+  for (int i = 0; i < 4; ++i) bias_f[i] = static_cast<float>(i - 1) * 0.05f;
+  tflite::testing::TestQuantizedSvdfRank3MatchesRank2<int16_t, 1, 4, 8, 4, 1,
+                                                      4>(
+      2, tflite::Register_SVDF(), kTfLiteActNone, in_f, wf_f, wt_f, bias_f,
+      state_f, 1.0f / 64, 3, 1.0f / 64, 1.0f / 16384, 1.0f / 4096, 0, 1.0f / 32,
+      -7);
+  tflite::testing::TestQuantizedSvdfRank3MatchesRank2<int16_t, 1, 4, 8, 4, 1,
+                                                      4>(
+      4, tflite::Register_SVDF_INT8(), kTfLiteActNone, in_f, wf_f, wt_f, bias_f,
+      state_f, 1.0f / 64, 3, 1.0f / 64, 1.0f / 16384, 1.0f / 4096, 0, 1.0f / 32,
+      -7);
+}
+
+TEST(SvdfTest, SvdfRank3InvalidShapesFailPrepare) {
+  int rank1_in[] = {1, 2}, rank4_in[] = {4, 1, 2, 2, 2};
+  int rank3_in[] = {3, 1, 2, 2}, rank2_out[] = {2, 1, 2};
+  int rank3_out[] = {3, 1, 2, 2}, bad_batch_out[] = {3, 2, 2, 2};
+  int bad_time_out[] = {3, 1, 3, 2}, bad_units_out[] = {3, 1, 2, 3};
+  int zero_time_in[] = {3, 1, 0, 2}, zero_time_out[] = {3, 1, 0, 2};
+  int* cases[][2] = {
+      {rank1_in, rank2_out},         {rank4_in, rank3_out},
+      {rank3_in, rank2_out},         {rank3_in, bad_batch_out},
+      {rank3_in, bad_time_out},      {rank3_in, bad_units_out},
+      {zero_time_in, zero_time_out},
+  };
+  for (auto& c : cases) {
+    tflite::testing::ExpectInvalidSvdfPrepare(c[0], c[1], /*quantized=*/false);
+    tflite::testing::ExpectInvalidSvdfPrepare(c[0], c[1], /*quantized=*/true);
+  }
 }
 
 TF_LITE_MICRO_TESTS_MAIN

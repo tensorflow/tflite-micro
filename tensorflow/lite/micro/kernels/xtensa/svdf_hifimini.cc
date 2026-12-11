@@ -39,17 +39,19 @@ namespace micro {
  * Note: passing OpDataSvdf by value might seem like an oversight but it helps
  * reduce the latency. See b/155656675 for more details.
  */
-TfLiteStatus EvalIntegerSvdfHifimini(
+static TfLiteStatus EvalIntegerSvdfHifiminiStep(
     TfLiteContext* context, TfLiteNode* node,
     const TfLiteEvalTensor* input_tensor,
     const TfLiteEvalTensor* weights_feature_tensor,
     const TfLiteEvalTensor* weights_time_tensor,
     const TfLiteEvalTensor* bias_tensor, const TfLiteSVDFParams* params,
     TfLiteEvalTensor* activation_state_tensor, TfLiteEvalTensor* output_tensor,
-    OpDataSvdf data) {
+    OpDataSvdf data, int t) {
   const int n_rank = params->rank;
+  const int input_rank = input_tensor->dims->size;
   const int n_batch = input_tensor->dims->data[0];
-  const int n_input = input_tensor->dims->data[1];
+  const int n_time = (input_rank == 3) ? input_tensor->dims->data[1] : 1;
+  const int n_input = input_tensor->dims->data[input_rank - 1];
   const int n_filter = weights_feature_tensor->dims->data[0];
   const int n_unit = n_filter / n_rank;
   const int n_memory = weights_time_tensor->dims->data[1];
@@ -96,7 +98,8 @@ TfLiteStatus EvalIntegerSvdfHifimini(
       for (int r = 0; r < n_filter; r++) {
         ae_q56s dot_prod_56 = AE_ZEROQ56();
 
-        const int8_t* input_batch_ptr = input + b * n_input;
+        const int8_t* input_batch_ptr =
+            input + (static_cast<size_t>(b) * n_time + t) * n_input;
         const int8_t* offset_input_batch_ptr = input_batch_ptr - 2;
 
         int num_iters = n_input / 2;
@@ -216,18 +219,44 @@ TfLiteStatus EvalIntegerSvdfHifimini(
     ae_q56s output_int8_max_56 = AE_CVTQ48A32S(INT8_MAX);
     ae_q56s output_int8_min_56 = AE_CVTQ48A32S(INT8_MIN);
     ae_q56s output_zp_56 = AE_CVTQ48A32S(data.output_zero_point);
-    for (int i = 0; i < n_batch * n_unit; ++i) {
-      ae_q56s x_56 = MultiplyByQuantizedMultiplierResult48Bit(
-          scratch_output_tensor[i], data.effective_scale_2_a,
-          data.effective_scale_2_b);
-      // Add output adjustment:
-      x_56 = AE_ADDQ56(x_56, output_zp_56);
-      // Cap min/max and convert to int32_t (already aligned to 32bit):
-      x_56 = AE_MAXQ56S(x_56, output_int8_min_56);
-      x_56 = AE_MINQ56S(x_56, output_int8_max_56);
-      tflite::micro::GetTensorData<int8_t>(output_tensor)[i] =
-          static_cast<int8_t>(AE_TRUNCA32Q48(x_56));
+    int8_t* output_data = tflite::micro::GetTensorData<int8_t>(output_tensor);
+    for (int b = 0; b < n_batch; ++b) {
+      const int32_t* scratch_out_batch =
+          scratch_output_tensor + static_cast<size_t>(b) * n_unit;
+      int8_t* output_batch =
+          output_data + (static_cast<size_t>(b) * n_time + t) * n_unit;
+      for (int u = 0; u < n_unit; ++u) {
+        ae_q56s x_56 = MultiplyByQuantizedMultiplierResult48Bit(
+            scratch_out_batch[u], data.effective_scale_2_a,
+            data.effective_scale_2_b);
+        // Add output adjustment:
+        x_56 = AE_ADDQ56(x_56, output_zp_56);
+        // Cap min/max and convert to int32_t (already aligned to 32bit):
+        x_56 = AE_MAXQ56S(x_56, output_int8_min_56);
+        x_56 = AE_MINQ56S(x_56, output_int8_max_56);
+        output_batch[u] = static_cast<int8_t>(AE_TRUNCA32Q48(x_56));
+      }
     }
+  }
+  return kTfLiteOk;
+}
+
+TfLiteStatus EvalIntegerSvdfHifimini(
+    TfLiteContext* context, TfLiteNode* node,
+    const TfLiteEvalTensor* input_tensor,
+    const TfLiteEvalTensor* weights_feature_tensor,
+    const TfLiteEvalTensor* weights_time_tensor,
+    const TfLiteEvalTensor* bias_tensor, const TfLiteSVDFParams* params,
+    TfLiteEvalTensor* activation_state_tensor, TfLiteEvalTensor* output_tensor,
+    OpDataSvdf data) {
+  const int n_time =
+      (input_tensor->dims->size == 3) ? input_tensor->dims->data[1] : 1;
+  for (int t = 0; t < n_time; ++t) {
+    TF_LITE_ENSURE_OK(context,
+                      EvalIntegerSvdfHifiminiStep(
+                          context, node, input_tensor, weights_feature_tensor,
+                          weights_time_tensor, bias_tensor, params,
+                          activation_state_tensor, output_tensor, data, t));
   }
   return kTfLiteOk;
 }
