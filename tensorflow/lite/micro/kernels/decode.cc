@@ -116,6 +116,14 @@ TfLiteStatus Prepare(TfLiteContext* context, TfLiteNode* node) {
 
     TF_LITE_ENSURE(context, IsConstantTensor(input));
     TF_LITE_ENSURE(context, IsConstantTensor(ancillary));
+    // DECODE only supports these output types
+    TF_LITE_ENSURE(
+        context,
+        output->type == kTfLiteFloat32 || output->type == kTfLiteBool ||
+            output->type == kTfLiteInt8 || output->type == kTfLiteUInt8 ||
+            output->type == kTfLiteInt16 || output->type == kTfLiteUInt16 ||
+            output->type == kTfLiteInt32 || output->type == kTfLiteUInt32 ||
+            output->type == kTfLiteInt64 || output->type == kTfLiteUInt64);
 
     if (DecodeState::Version(*ancillary) != 1) {
       MicroPrintf("version %u != 1", DecodeState::Version(*ancillary));
