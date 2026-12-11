@@ -58,12 +58,34 @@ TfLiteStatus EvalMinHelper(TfLiteContext* context, TfLiteNode* node,
                            OpDataReduce* op_data);
 TfLiteStatus EvalMeanHelper(TfLiteContext* context, TfLiteNode* node,
                             OpDataReduce* op_data);
+template <typename T>
+TfLiteStatus MeanEvalReference(TfLiteContext* context, TfLiteNode* node,
+                               const OpDataReduce& op_data);
 TfLiteStatus EvalSumHelper(TfLiteContext* context, TfLiteNode* node,
                            OpDataReduce* op_data);
 TfLiteStatus EvalAllHelper(TfLiteContext* context, TfLiteNode* node,
                            OpDataReduce* op_data);
 
 TFLMRegistration Register_MEAN();
+#if defined(XTENSA)
+// Returns a TFLMRegistration struct for MEAN kernel variant that only supports
+// float32 input/output.
+TFLMRegistration Register_MEAN_FLOAT32();
+
+// Returns a TFLMRegistration struct for MEAN kernel variant that only supports
+// int8 input/output.
+TFLMRegistration Register_MEAN_INT8();
+
+// Returns a TFLMRegistration struct for MEAN kernel variant that only supports
+// int16 input/output.
+TFLMRegistration Register_MEAN_INT16();
+#else
+inline TFLMRegistration Register_MEAN_FLOAT32() { return Register_MEAN(); }
+
+inline TFLMRegistration Register_MEAN_INT8() { return Register_MEAN(); }
+
+inline TFLMRegistration Register_MEAN_INT16() { return Register_MEAN(); }
+#endif  // defined(XTENSA)
 TFLMRegistration Register_REDUCE_MAX();
 TFLMRegistration Register_REDUCE_MIN();
 TFLMRegistration Register_SUM();
@@ -75,6 +97,9 @@ using micro::kReduceInputTensor;
 using micro::kReduceOutputTensor;
 using micro::OpDataReduce;
 using micro::Register_MEAN;
+using micro::Register_MEAN_FLOAT32;
+using micro::Register_MEAN_INT16;
+using micro::Register_MEAN_INT8;
 using micro::Register_REDUCE_ALL;
 using micro::Register_REDUCE_MAX;
 using micro::Register_REDUCE_MIN;

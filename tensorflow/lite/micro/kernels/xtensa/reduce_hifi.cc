@@ -70,6 +70,36 @@ bool CanUseHifiReduce(const TfLiteTensor* input, const TfLiteTensor* output,
   return true;
 }
 
+template <typename T, typename NnLibFn>
+TfLiteStatus EvalMeanHifiImpl(TfLiteContext* context, TfLiteNode* node,
+                              const XtensaReduceOpData& data,
+                              NnLibFn nnlib_fn) {
+  const TfLiteEvalTensor* input =
+      tflite::micro::GetEvalInput(context, node, kReduceInputTensor);
+  TfLiteEvalTensor* output =
+      tflite::micro::GetEvalOutput(context, node, kReduceOutputTensor);
+
+  void* p_scratch =
+      context->GetScratchBuffer(context, data.scratch_tensor_index);
+  if (p_scratch == nullptr) {
+    return kTfLiteError;
+  }
+
+  const int scalar_out_dims[1] = {1};
+  const int num_out_dims = (output->dims->size == 0) ? 1 : output->dims->size;
+  const int* out_dims_ptr =
+      (output->dims->size == 0) ? scalar_out_dims : output->dims->data;
+  const OpDataReduce& op_data = data.reference_op_data;
+
+  const int err = nnlib_fn(tflite::micro::GetTensorData<T>(output),
+                           out_dims_ptr, tflite::micro::GetTensorData<T>(input),
+                           input->dims->data, data.resolved_axis, num_out_dims,
+                           input->dims->size, data.num_resolved_axis,
+                           op_data.input_zp, data.updated_multiplier,
+                           data.updated_shift, op_data.output_zp, p_scratch);
+  return (err == 0) ? kTfLiteOk : kTfLiteError;
+}
+
 }  // namespace
 
 TfLiteStatus ReducePrepareMaxHifi(TfLiteContext* context, TfLiteNode* node) {
@@ -194,48 +224,29 @@ TfLiteStatus ReducePrepareMeanHifi(TfLiteContext* context, TfLiteNode* node) {
   return status;
 }
 
+TfLiteStatus ReduceEvalMeanInt8Hifi(TfLiteContext* context, TfLiteNode* node,
+                                    const XtensaReduceOpData& data) {
+  return EvalMeanHifiImpl<int8_t>(context, node, data,
+                                  xa_nn_reduce_mean_4D_asym8s_asym8s);
+}
+
+TfLiteStatus ReduceEvalMeanInt16Hifi(TfLiteContext* context, TfLiteNode* node,
+                                     const XtensaReduceOpData& data) {
+  return EvalMeanHifiImpl<int16_t>(context, node, data,
+                                   xa_nn_reduce_mean_4D_asym16s_asym16s);
+}
+
 TfLiteStatus ReduceEvalMeanHifi(TfLiteContext* context, TfLiteNode* node,
                                 const XtensaReduceOpData& data) {
   const TfLiteEvalTensor* input =
       tflite::micro::GetEvalInput(context, node, kReduceInputTensor);
-  TfLiteEvalTensor* output =
-      tflite::micro::GetEvalOutput(context, node, kReduceOutputTensor);
-
-  void* p_scratch =
-      context->GetScratchBuffer(context, data.scratch_tensor_index);
-  if (p_scratch == nullptr) {
-    return kTfLiteError;
-  }
-
-  const int scalar_out_dims[1] = {1};
-  const int num_out_dims = (output->dims->size == 0) ? 1 : output->dims->size;
-  const int* out_dims_ptr =
-      (output->dims->size == 0) ? scalar_out_dims : output->dims->data;
-  const OpDataReduce& op_data = data.reference_op_data;
-
-  int err = 0;
   if (input->type == kTfLiteInt8) {
-    err = xa_nn_reduce_mean_4D_asym8s_asym8s(
-        tflite::micro::GetTensorData<int8_t>(output), out_dims_ptr,
-        tflite::micro::GetTensorData<int8_t>(input), input->dims->data,
-        data.resolved_axis, num_out_dims, input->dims->size,
-        data.num_resolved_axis, op_data.input_zp, data.updated_multiplier,
-        data.updated_shift, op_data.output_zp, p_scratch);
-  } else if (input->type == kTfLiteInt16) {
-    err = xa_nn_reduce_mean_4D_asym16s_asym16s(
-        tflite::micro::GetTensorData<int16_t>(output), out_dims_ptr,
-        tflite::micro::GetTensorData<int16_t>(input), input->dims->data,
-        data.resolved_axis, num_out_dims, input->dims->size,
-        data.num_resolved_axis, op_data.input_zp, data.updated_multiplier,
-        data.updated_shift, op_data.output_zp, p_scratch);
-  } else {
-    return kTfLiteError;
+    return ReduceEvalMeanInt8Hifi(context, node, data);
   }
-
-  if (err != 0) {
-    return kTfLiteError;
+  if (input->type == kTfLiteInt16) {
+    return ReduceEvalMeanInt16Hifi(context, node, data);
   }
-  return kTfLiteOk;
+  return kTfLiteError;
 }
 
 TfLiteStatus ReduceEvalMaxHifi(TfLiteContext* context, TfLiteNode* node,
