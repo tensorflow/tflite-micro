@@ -223,5 +223,9 @@ TFLMRegistration Register_FULLY_CONNECTED_INT8() {
                                    XtensaPrepareFullyConnected, EvalInt8);
 }
 
+TFLMRegistration Register_FULLY_CONNECTED_INT4() {
+  return Register_FULLY_CONNECTED_INT8();
+}
+
 }  // namespace micro
 }  // namespace tflite
