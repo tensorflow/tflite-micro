@@ -81,27 +81,33 @@ def tflm_py_test(deps = [], **kwargs):
         **kwargs
     )
 
+_PYTHON_INTERPRETERS = {
+    "@rules_python//python/config_settings:is_python_3.10": "@python_3_10//:bin/python3",
+    "@rules_python//python/config_settings:is_python_3.11": "@python_3_11//:bin/python3",
+    "@rules_python//python/config_settings:is_python_3.12": "@python_3_12//:bin/python3",
+    "@rules_python//python/config_settings:is_python_3.13": "@python_3_13//:bin/python3",
+    "@rules_python//python/config_settings:is_python_3.14": "@python_3_14//:bin/python3",
+}
+
+# The interpreters for each supported Python version, for a target's data.
+TFLM_PYTHON_INTERPRETERS = _PYTHON_INTERPRETERS.values()
+
+def tflm_python_interpreter_args():
+    """Returns args giving the runfiles path of the configured interpreter.
+
+    A target using these args must have TFLM_PYTHON_INTERPRETERS in its data.
+    """
+    return select({
+        setting: ["$(rootpath %s)" % interpreter]
+        for setting, interpreter in _PYTHON_INTERPRETERS.items()
+    })
+
 def tflm_whl_test(name, srcs, **kwargs):
     sh_test(
         name = name,
         srcs = srcs,
-        args = [
-            "$(rootpath :whl)",
-        ] + select({
-            "@rules_python//python/config_settings:is_python_3.10": ["$(rootpath @python_3_10//:bin/python3)"],
-            "@rules_python//python/config_settings:is_python_3.11": ["$(rootpath @python_3_11//:bin/python3)"],
-            "@rules_python//python/config_settings:is_python_3.12": ["$(rootpath @python_3_12//:bin/python3)"],
-            "@rules_python//python/config_settings:is_python_3.13": ["$(rootpath @python_3_13//:bin/python3)"],
-            "@rules_python//python/config_settings:is_python_3.14": ["$(rootpath @python_3_14//:bin/python3)"],
-        }),
-        data = [
-            ":whl",
-            "@python_3_10//:bin/python3",
-            "@python_3_11//:bin/python3",
-            "@python_3_12//:bin/python3",
-            "@python_3_13//:bin/python3",
-            "@python_3_14//:bin/python3",
-        ],
+        args = ["$(rootpath :whl)"] + tflm_python_interpreter_args(),
+        data = [":whl"] + TFLM_PYTHON_INTERPRETERS,
         **kwargs
     )
 

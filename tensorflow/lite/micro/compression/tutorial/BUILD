@@ -10,4 +10,7 @@ tflm_notebook(
         "tensorflow",
         "tf-keras",
     ],
+    # The test downloads TensorFlow and the MNIST dataset and trains a model,
+    # which costs too much to run with the other tests.
+    test_tags = ["manual"],
 )
