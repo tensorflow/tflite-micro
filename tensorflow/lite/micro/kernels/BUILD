@@ -1215,6 +1215,7 @@ tflm_cc_test(
     ],
     deps = [
         ":kernel_runner",
+        ":micro_ops",
         "//tensorflow/lite/micro:micro_common",
         "//tensorflow/lite/micro:test_helpers",
         "//tensorflow/lite/micro/testing:micro_test",
