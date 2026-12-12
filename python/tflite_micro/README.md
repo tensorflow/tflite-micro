@@ -132,18 +132,17 @@ A simple end-to-end example is the test
 `python/tflite_micro/runtime_test.py:testCompareWithTFLite()`.
 It shows how to compare inference results between TFLite and TFLM.
 
-A basic usage of the TFLM Python interpreter looks like the following. The input
-to the Python interpreter should be a converted TFLite flatbuffer in either
-bytearray format or file format.
+A basic usage of the TFLM Python interpreter looks like the following. Pass the
+converted TFLite flatbuffer either as a `bytes` object or as a file path.
 
 ```
 # For the Bazel workflow
 from tflite_micro.python.tflite_micro import runtime
 
 
-# If model is a bytearray
+# From a bytes object
 tflm_interpreter = runtime.Interpreter.from_bytes(model_data)
-# If model is a file
+# From a file
 tflm_interpreter = runtime.Interpreter.from_file(model_filepath)
 
 # Run inference on TFLM using an ndarray `data_x`

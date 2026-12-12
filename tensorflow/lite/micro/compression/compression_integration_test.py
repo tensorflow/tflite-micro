@@ -520,11 +520,11 @@ class AltDecompressionMemoryTest(unittest.TestCase):
     compressed_fb = compress.compress(flatbuffer, specs)
 
     # Run without alt decompression memory (baseline)
-    interp_no_alt = runtime.Interpreter.from_bytes(bytes(compressed_fb))
+    interp_no_alt = runtime.Interpreter.from_bytes(compressed_fb)
 
     # Run with alt decompression memory
     interp_with_alt = runtime.Interpreter.from_bytes(
-      bytes(compressed_fb),
+      compressed_fb,
       alt_decompression_memory_size=256,
     )
 
