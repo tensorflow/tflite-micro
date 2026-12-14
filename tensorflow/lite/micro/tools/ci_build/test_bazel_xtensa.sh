@@ -77,6 +77,14 @@ if [[ "${TARGET_CORE}" == "fusion_f1" || "${TARGET_CORE}" == "all" ]]; then
   )
 fi
 
+if [[ "${TARGET_CORE}" == "hifimini" || "${TARGET_CORE}" == "all" ]]; then
+  TARGETS+=(
+    //tensorflow/lite/micro/tools/toolchains/xtensa:smoke_test_xtensa_hifimini
+    //tensorflow/lite/micro:core_xtensa_hifimini_smoke_tests
+    //tensorflow/lite/micro/kernels:kernel_xtensa_hifimini_smoke_tests
+  )
+fi
+
 if [[ "${TARGET_CORE}" == "vision_p6" || "${TARGET_CORE}" == "all" ]]; then
   TARGETS+=(
     //tensorflow/lite/micro/tools/toolchains/xtensa:smoke_test_xtensa_vision_p6

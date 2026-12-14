@@ -81,6 +81,10 @@ def tflm_defines():
             "XTENSA=1",
             "HIFI5=1",
         ],
+        "//tensorflow/lite/micro/kernels:xtensa_hifimini_default": [
+            "XTENSA=1",
+            "HIFIMINI=1",
+        ],
         "//tensorflow/lite/micro/kernels:xtensa_vision_p6_default": [
             "XTENSA=1",
             "VISION_P6=1",

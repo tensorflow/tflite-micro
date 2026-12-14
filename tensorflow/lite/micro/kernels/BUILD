@@ -377,6 +377,7 @@ tflm_kernel_cc_library(
         ":xtensa_hifi_3z_default": XTENSA_HDRS,
         ":xtensa_hifi_4_default": XTENSA_HDRS,
         ":xtensa_hifi_5_default": XTENSA_HDRS,
+        ":xtensa_hifimini_default": XTENSA_HDRS,
         ":xtensa_vision_p6_default": XTENSA_HDRS,
         "//conditions:default": [],
     }),
@@ -392,6 +393,7 @@ tflm_kernel_cc_library(
         ":xtensa_hifi_3z_default": XTENSA_SRCS,
         ":xtensa_hifi_4_default": XTENSA_SRCS,
         ":xtensa_hifi_5_default": XTENSA_SRCS,
+        ":xtensa_hifimini_default": XTENSA_SRCS,
         ":xtensa_vision_p6_default": XTENSA_SRCS,
     },
     copts = tflm_copts() + select({
@@ -1728,6 +1730,7 @@ tflm_platform_test_suite(
         "corstone300",
         "cortex_m0",
         "xtensa_fusion_f1",
+        "xtensa_hifimini",
         "xtensa_hifi3z",
         "xtensa_hifi4",
         "xtensa_hifi5",
@@ -1753,6 +1756,7 @@ string_flag(
         "cmsis_nn",
         "cmsis_nn_ethos_u",
         "xtensa_fusion_f1",
+        "xtensa_hifimini",
         "xtensa_hifi_3",
         "xtensa_hifi_3z",
         "xtensa_hifi_4",
@@ -1832,6 +1836,14 @@ config_setting(
     name = "xtensa_fusion_f1_default",
     flag_values = {
         ":optimized_kernels": "xtensa_fusion_f1",
+    },
+    visibility = ["//visibility:public"],
+)
+
+config_setting(
+    name = "xtensa_hifimini_default",
+    flag_values = {
+        ":optimized_kernels": "xtensa_hifimini",
     },
     visibility = ["//visibility:public"],
 )
