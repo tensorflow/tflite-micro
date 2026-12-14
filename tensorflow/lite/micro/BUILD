@@ -846,6 +846,7 @@ tflm_platform_test_suite(
         "cortex_m0",
         "hexagon",
         "xtensa_fusion_f1",
+        "xtensa_hifimini",
         "xtensa_hifi3z",
         "xtensa_hifi4",
         "xtensa_hifi5",

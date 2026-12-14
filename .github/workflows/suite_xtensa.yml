@@ -40,10 +40,12 @@ jobs:
             name: HiFi 3z
           - core: fusion_f1
             name: Fusion F1
+          - core: hifimini
+            name: HiFi Mini
           - core: vision_p6
             name: Vision P6
     container:
-      image: ghcr.io/tflm-bot/xtensa:0.3
+      image: ghcr.io/tflm-bot/xtensa:0.4
       credentials:
         username: tflm-bot
         password: ${{ secrets.tflm-bot-token }}
@@ -70,7 +72,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     container:
-      image: ghcr.io/tflm-bot/xtensa:0.3
+      image: ghcr.io/tflm-bot/xtensa:0.4
       credentials:
         username: tflm-bot
         password: ${{ secrets.tflm-bot-token }}
@@ -99,7 +101,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     container:
-      image: ghcr.io/tflm-bot/xtensa:0.3
+      image: ghcr.io/tflm-bot/xtensa:0.4
       credentials:
         username: tflm-bot
         password: ${{ secrets.tflm-bot-token }}
@@ -121,7 +123,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     container:
-      image: ghcr.io/tflm-bot/xtensa:0.3
+      image: ghcr.io/tflm-bot/xtensa:0.4
       credentials:
         username: tflm-bot
         password: ${{ secrets.tflm-bot-token }}
@@ -143,7 +145,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     container:
-      image: ghcr.io/tflm-bot/xtensa:0.3
+      image: ghcr.io/tflm-bot/xtensa:0.4
       credentials:
         username: tflm-bot
         password: ${{ secrets.tflm-bot-token }}
@@ -165,7 +167,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     container:
-      image: ghcr.io/tflm-bot/xtensa:0.3
+      image: ghcr.io/tflm-bot/xtensa:0.4
       credentials:
         username: tflm-bot
         password: ${{ secrets.tflm-bot-token }}
@@ -181,3 +183,25 @@ jobs:
         run: |
           cd ..
           tflite-micro/tensorflow/lite/micro/tools/ci_build/test_xtensa_fusion_f1.sh tflite-micro/ EXTERNAL
+
+  hifimini_unit_tests:
+    if: inputs.scope == 'all'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/tflm-bot/xtensa:0.4
+      credentials:
+        username: tflm-bot
+        password: ${{ secrets.tflm-bot-token }}
+      options: --init
+    name: HiFi Mini Unit Tests
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.trigger-sha }}
+          allow-unsafe-pr-checkout: true
+      - run: rm -rf .git
+      - name: HiFi Mini Unit Tests
+        run: |
+          cd ..
+          tflite-micro/tensorflow/lite/micro/tools/ci_build/test_xtensa_hifimini.sh tflite-micro/

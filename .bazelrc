@@ -149,6 +149,10 @@ build:xtensa-fusion-f1 --config=xtensa-env
 build:xtensa-fusion-f1 --platforms=//tensorflow/lite/micro/tools/toolchains/xtensa:fusion_f1_platform
 test:xtensa-fusion-f1 --run_under=//tensorflow/lite/micro/tools/toolchains/xtensa:run_fusion_f1
 
+build:xtensa-hifimini --config=xtensa-env
+build:xtensa-hifimini --platforms=//tensorflow/lite/micro/tools/toolchains/xtensa:hifimini_platform
+test:xtensa-hifimini --run_under=//tensorflow/lite/micro/tools/toolchains/xtensa:run_hifimini
+
 build:xtensa-hifi3z --config=xtensa-env
 build:xtensa-hifi3z --platforms=//tensorflow/lite/micro/tools/toolchains/xtensa:hifi3z_platform
 test:xtensa-hifi3z --run_under=//tensorflow/lite/micro/tools/toolchains/xtensa:run_hifi3z
@@ -169,6 +173,10 @@ test:xtensa-vision-p6 --run_under=//tensorflow/lite/micro/tools/toolchains/xtens
 build:xtensa-fusion-f1-nnlib --config=xtensa-env
 build:xtensa-fusion-f1-nnlib --platforms=//tensorflow/lite/micro/tools/toolchains:xtensa_fusion_f1_test_platform
 test:xtensa-fusion-f1-nnlib --run_under=//tensorflow/lite/micro/tools/toolchains/xtensa:run_fusion_f1
+
+build:xtensa-hifimini-nnlib --config=xtensa-env
+build:xtensa-hifimini-nnlib --platforms=//tensorflow/lite/micro/tools/toolchains:xtensa_hifimini_test_platform
+test:xtensa-hifimini-nnlib --run_under=//tensorflow/lite/micro/tools/toolchains/xtensa:run_hifimini
 
 build:xtensa-hifi3z-nnlib --config=xtensa-env
 build:xtensa-hifi3z-nnlib --platforms=//tensorflow/lite/micro/tools/toolchains:xtensa_hifi3z_test_platform

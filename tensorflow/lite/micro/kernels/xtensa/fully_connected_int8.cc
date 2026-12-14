@@ -60,13 +60,25 @@ TfLiteStatus XtensaEvalFullyConnectedQuantizedInt8(
 #endif  // !defined(VISION_P6)
 
 #if defined(HIFIMINI)
-  FullyConnectedEvalHifimini(FullyConnectedParamsQuantized(data),
-                             tflite::micro::GetTensorShape(input),
-                             tflite::micro::GetTensorData<int8_t>(input),
-                             tflite::micro::GetTensorShape(filter), filter_data,
-                             tflite::micro::GetTensorShape(bias), bias_data,
-                             tflite::micro::GetTensorShape(output),
-                             tflite::micro::GetTensorData<int8_t>(output));
+  if (data.is_per_channel) {
+    tflite::micro::reference_integer_ops::FullyConnectedPerChannel(
+        FullyConnectedParamsQuantized(data), data.per_channel_output_multiplier,
+        reinterpret_cast<const int*>(data.per_channel_output_shift),
+        tflite::micro::GetTensorShape(input),
+        tflite::micro::GetTensorData<int8_t>(input),
+        tflite::micro::GetTensorShape(filter), filter_data,
+        tflite::micro::GetTensorShape(bias), bias_data,
+        tflite::micro::GetTensorShape(output),
+        tflite::micro::GetTensorData<int8_t>(output));
+  } else {
+    FullyConnectedEvalHifimini(FullyConnectedParamsQuantized(data),
+                               tflite::micro::GetTensorShape(input),
+                               tflite::micro::GetTensorData<int8_t>(input),
+                               tflite::micro::GetTensorShape(filter),
+                               filter_data, tflite::micro::GetTensorShape(bias),
+                               bias_data, tflite::micro::GetTensorShape(output),
+                               tflite::micro::GetTensorData<int8_t>(output));
+  }
 #elif defined(HIFI3) || defined(HIFI4) || defined(HIFI5) || defined(HIFI_IQ)
   const RuntimeShape& output_shape = tflite::micro::GetTensorShape(output);
   const int num_batches =

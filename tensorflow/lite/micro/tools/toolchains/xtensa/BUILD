@@ -48,6 +48,10 @@ CORES = {
         "arch_def": "-DHIFI5",
         "core": "hifi5s_ss_sphpdpfpu_nn7",
     },
+    "hifimini": {
+        "arch_def": "-DHIFIMINI",
+        "core": "mini1m1m_RG",
+    },
     "vision_p6": {
         "arch_def": "-DVISION_P6",
         "core": "visionp6_ao_bm",

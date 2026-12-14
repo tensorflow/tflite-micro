@@ -69,6 +69,7 @@ install_core() {
 }
 
 install_core "XRC_FusionF1_All_cache_linux.tgz" "XRC_FusionF1_All_cache"
+install_core "mini1m1m_RG_linux.tgz" "mini1m1m_RG"
 install_core "hifi3z_ss_spfpu_7_linux.tgz" "hifi3z_ss_spfpu_7"
 install_core "hifi4_ss_spfpu_7_linux.tgz" "hifi4_ss_spfpu_7"
 install_core "hifi5s_ss_sphpdpfpu_nn7_linux.tgz" "hifi5s_ss_sphpdpfpu_nn7"

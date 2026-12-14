@@ -55,6 +55,9 @@ if [[ -z "${XTENSA_CORE:-}" || -z "${XTENSA_VERSION:-}" ]]; then
     *fusion_f1*)
       _resolve_core RJ_2026_6 XRC_FusionF1_All_cache RI_2022_9 P29A_FusionF1
       ;;
+    *hifimini*)
+      _resolve_core RJ_2026_6 mini1m1m_RG
+      ;;
     *hifi3z*)
       _resolve_core RJ_2026_6 hifi3z_ss_spfpu_7 RI_2022_9 P29A_HiFi3z
       ;;
