@@ -403,12 +403,22 @@ void TestConvFloatDifferential(const ConvFloatTestCase& tc, float* input_data,
   const RuntimeShape input_rt = RuntimeShapeFromInts(input_shape);
   const RuntimeShape filter_rt = RuntimeShapeFromInts(filter_shape);
   const RuntimeShape output_rt = RuntimeShapeFromInts(output_shape);
-  RuntimeShape bias_rt(1);
-  bias_rt.SetDim(0, bias_count);
-  micro::reference_ops::Conv(
-      op_params, input_rt, input_data, filter_rt, filter_data,
-      tc.has_bias ? bias_rt : RuntimeShape(), tc.has_bias ? bias_data : nullptr,
-      output_rt, reference_data, RuntimeShape(), nullptr);
+  // Build the bias shape as a named local and pass it directly. Selecting it
+  // with `tc.has_bias ? bias_rt : RuntimeShape()` would make the ternary a
+  // prvalue and copy-construct a RuntimeShape; that copy is miscompiled by
+  // arm-none-eabi-g++ at -O2 (the copy's dim becomes 0), so FlatSize() returns
+  // 0 and the reference kernel's DCHECK on the bias shape aborts into an
+  // infinite loop. When there is no bias the shape is empty and unused because
+  // bias_data is null.
+  RuntimeShape bias_rt(tc.has_bias ? 1 : 0);
+  if (tc.has_bias) {
+    bias_rt.SetDim(0, bias_count);
+  }
+  const RuntimeShape im2col_rt;
+  micro::reference_ops::Conv(op_params, input_rt, input_data, filter_rt,
+                             filter_data, bias_rt,
+                             tc.has_bias ? bias_data : nullptr, output_rt,
+                             reference_data, im2col_rt, nullptr);
 
   // Exact patterns must match to 1e-5; inexact patterns may differ by a few
   // ULP depending on accumulation order, so a small relative term is added.
