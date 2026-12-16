@@ -34,10 +34,12 @@ PYBIND11_MODULE(_runtime, m) {
                        const std::vector<std::string>& registerers_by_name,
                        size_t arena_size, int num_resource_variables,
                        tflite::InterpreterConfig config,
-                       size_t alt_decompression_memory_size) {
+                       size_t alt_decompression_memory_size,
+                       const py::dict& decode_custom_registrations) {
         return std::unique_ptr<InterpreterWrapper>(new InterpreterWrapper(
             data.ptr(), registerers_by_name, arena_size, num_resource_variables,
-            config, alt_decompression_memory_size));
+            config, alt_decompression_memory_size,
+            decode_custom_registrations.ptr()));
       }))
       .def("PrintAllocations", &InterpreterWrapper::PrintAllocations)
       .def("Invoke", &InterpreterWrapper::Invoke)
