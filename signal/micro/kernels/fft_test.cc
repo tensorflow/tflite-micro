@@ -483,6 +483,25 @@ TEST(FftTest, FftAutoScaleTestScaleBit) {
                 *registration, nullptr, 0, output, &scale_bit));
 }
 
+TEST(FftTest, FftAutoScaleNegativeFullScale) {
+  constexpr int kSize = 8;
+  const int16_t frames[][kSize] = {
+      {INT16_MIN, 1, 0, 0, 0, 0, 0, 0},
+      {1, 0, 0, 0, 0, 0, 0, INT16_MIN},
+  };
+  int shape[] = {1, kSize};
+  int scale_shape[] = {0};
+  const TFLMRegistration* registration =
+      tflite::tflm_signal::Register_FFT_AUTO_SCALE();
+  for (const auto& frame : frames) {
+    int16_t output[kSize] = {};
+    int32_t scale = -1;
+    EXPECT_EQ(kTfLiteOk, tflite::testing::TestFFTAutoScale(
+                             shape, frame, shape, frame, scale_shape, 0,
+                             *registration, nullptr, 0, output, &scale));
+  }
+}
+
 TEST(FftTest, FftAutoScaleTestLarge) {
   constexpr int kTensorsSize = 400;
   int shape[] = {1, kTensorsSize};
