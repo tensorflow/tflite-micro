@@ -15,6 +15,7 @@ exports_files([
     "ipynb_test.sh",
     "ipynb_update.sh",
     "notebook_execute.py",
+    "notebook_test.sh",
     "notebook_tool.py",
 ])
 

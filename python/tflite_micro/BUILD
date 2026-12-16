@@ -282,6 +282,9 @@ py_wheel(
     strip_path_prefixes = [package_name()],
     summary = "TensorFlow Lite for Microcontrollers",
     version = "{BUILD_EMBED_LABEL}.dev{STABLE_GIT_COMMIT_TIME}",
+    # Notebook tests install the wheel; see tflm_notebook() in
+    # //tensorflow/lite/micro/tools/notebook:notebook.bzl.
+    visibility = ["//:__subpackages__"],
     deps = [
         ":namespace",
     ],
