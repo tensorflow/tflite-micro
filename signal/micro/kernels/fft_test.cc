@@ -13,8 +13,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
-#include <cstdio>
-
 #include "signal/micro/kernels/fft_flexbuffers_generated_data.h"
 #include "signal/testdata/fft_test_data.h"
 #include "tensorflow/lite/micro/kernels/kernel_runner.h"
