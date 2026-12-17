@@ -15,13 +15,20 @@ limitations under the License.
 
 #include "tensorflow/lite/micro/kernels/conv_test.h"
 
+#include <cmath>
+#include <cstring>
 #include <type_traits>
 
 #include "tensorflow/lite/micro/builtin_op_data.h"
+#include "tensorflow/lite/micro/kernels/internal/reference/conv.h"
+#include "tensorflow/lite/micro/kernels/internal/types.h"
 #include "tensorflow/lite/micro/kernels/kernel_runner.h"
+#include "tensorflow/lite/micro/kernels/kernel_util.h"
+#include "tensorflow/lite/micro/kernels/padding.h"
 #include "tensorflow/lite/micro/kernels/testdata/conv_test_data.h"
 #include "tensorflow/lite/micro/micro_arena_constants.h"
 #include "tensorflow/lite/micro/micro_common.h"
+#include "tensorflow/lite/micro/micro_log.h"
 #include "tensorflow/lite/micro/micro_utils.h"
 #include "tensorflow/lite/micro/test_helpers.h"
 #include "tensorflow/lite/micro/testing/micro_test_v2.h"
@@ -59,9 +66,409 @@ static TfLiteConvParams common_conv_params = {
     kTfLiteNoType         // quantized_bias_type
 };
 
+// Fills `data` with multiples of 0.25 in [-1, 1]. Products and sums of these
+// values are exact in float32, so the result does not depend on the order in
+// which a kernel accumulates them.
+void FillConvTestPattern(float* data, int size, int seed) {
+  for (int i = 0; i < size; ++i) {
+    data[i] = static_cast<float>((i * 7 + seed) % 9 - 4) * 0.25f;
+  }
+}
+
+// Fills `data` with values k / 7 in [-11/7, 11/7]. These are not exactly
+// representable, so the result depends on the accumulation order.
+void FillConvTestPatternInexact(float* data, int size, int seed) {
+  for (int i = 0; i < size; ++i) {
+    data[i] = static_cast<float>((i * 13 + seed) % 23 - 11) / 7.0f;
+  }
+}
+
+// Runs a float convolution whose input, filter and bias are generated with
+// FillConvTestPattern (or FillConvTestPatternInexact when `inexact_data` is
+// true) using seeds 1, 2 and 3, and compares against `golden`. When
+// `bias_shape` is nullptr the node is run without a bias tensor.
+void TestConvFloatPattern(int* input_shape, float* input_data,
+                          int* filter_shape, float* filter_data,
+                          int* bias_shape, float* bias_data, int* output_shape,
+                          const float* golden, float* output_data,
+                          TfLiteConvParams* conv_params,
+                          bool inexact_data = false) {
+  void (*fill)(float*, int, int) =
+      inexact_data ? FillConvTestPatternInexact : FillConvTestPattern;
+  TfLiteIntArray* input_dims = IntArrayFromInts(input_shape);
+  TfLiteIntArray* filter_dims = IntArrayFromInts(filter_shape);
+  TfLiteIntArray* output_dims = IntArrayFromInts(output_shape);
+  const int output_count = ElementCount(*output_dims);
+  fill(input_data, ElementCount(*input_dims), 1);
+  fill(filter_data, ElementCount(*filter_dims), 2);
+
+  constexpr int kMaxTensors = 4;
+  TfLiteTensor tensors[kMaxTensors];
+  int tensors_size = 0;
+  tensors[tensors_size++] = CreateTensor(input_data, input_dims);
+  tensors[tensors_size++] = CreateTensor(filter_data, filter_dims);
+  if (bias_shape != nullptr) {
+    TfLiteIntArray* bias_dims = IntArrayFromInts(bias_shape);
+    fill(bias_data, ElementCount(*bias_dims), 3);
+    tensors[tensors_size++] = CreateTensor(bias_data, bias_dims);
+  }
+  tensors[tensors_size++] = CreateTensor(output_data, output_dims);
+
+  int inputs_with_bias[] = {3, 0, 1, 2};
+  int inputs_without_bias[] = {2, 0, 1};
+  int* inputs_array_data =
+      bias_shape != nullptr ? inputs_with_bias : inputs_without_bias;
+  int outputs_array_data[] = {1, tensors_size - 1};
+  micro::KernelRunner runner(Register_CONV_2D(), tensors, tensors_size,
+                             IntArrayFromInts(inputs_array_data),
+                             IntArrayFromInts(outputs_array_data), conv_params);
+  ASSERT_EQ(runner.InitAndPrepare(reinterpret_cast<const char*>(conv_params)),
+            kTfLiteOk);
+  ASSERT_EQ(runner.Invoke(), kTfLiteOk);
+  // Exact data must match exactly (up to the 1e-5 used elsewhere in this
+  // file). Inexact data may differ by a few ULP depending on the accumulation
+  // order, so a relative term is added.
+  const float rel_tolerance = inexact_data ? 1e-5f : 0.0f;
+  for (int i = 0; i < output_count; ++i) {
+    EXPECT_NEAR(golden[i], output_data[i],
+                1e-5f + rel_tolerance * std::fabs(golden[i]));
+  }
+}
+
+// One differential test case. Shapes use TfLite's {rank, d0, d1, ...} form.
+// The bias tensor, when present, has shape {1, output_channels} and is derived
+// from `filter_shape`.
+struct ConvFloatTestCase {
+  const char* name;
+  int input_shape[5];   // {4, batch, height, width, input_channels}
+  int filter_shape[5];  // {4, output_channels, filter_h, filter_w, input_ch}
+  int output_shape[5];  // {4, batch, out_h, out_w, output_channels}
+  TfLiteConvParams params;
+  bool has_bias;
+  bool inexact_data;
+};
+
+// Scratch buffers are sized for the largest case in kConvFloatCases and shared
+// across every case, so no per-case static arrays are needed.
+constexpr int kConvDiffMaxInputElements = 784;   // 2*7*7*8 (3x3 stride2 relu6)
+constexpr int kConvDiffMaxFilterElements = 576;  // 8*3*3*8 (3x3 stride2 relu6)
+constexpr int kConvDiffMaxBiasElements = 9;      // patch-GEMM multi-tile
+constexpr int kConvDiffMaxOutputElements = 378;  // 1*6*7*9 (patch-GEMM)
+
+// The table mirrors the float coverage that was previously spread across the
+// individual Float*ShouldMatchGolden tests. Each row names the kernel path and
+// the original test it replaces.
+const ConvFloatTestCase kConvFloatCases[] = {
+    // 1x1 kernel, stride 1 (CMSIS-NN direct matmul path).  <- Float1x1Stride1
+    {"Float1x1Stride1",
+     {4, 1, 2, 4, 4},
+     {4, 8, 1, 1, 4},
+     {4, 1, 2, 4, 8},
+     {kTfLitePaddingValid, 1, 1, kTfLiteActNone, 1, 1, kTfLiteNoType},
+     true,
+     false},
+    // 1x1 kernel, stride 2 (CMSIS-NN 1x1 patch-GEMM path).  <- Float1x1Stride2
+    {"Float1x1Stride2",
+     {4, 1, 6, 8, 16},
+     {4, 8, 1, 1, 16},
+     {4, 1, 3, 4, 8},
+     {kTfLitePaddingValid, 2, 2, kTfLiteActNone, 1, 1, kTfLiteNoType},
+     true,
+     false},
+    // 1xN kernel, batch 2 (CMSIS-NN generic 1xN path).  <- Float1xNValid
+    {"Float1xNValid",
+     {4, 2, 1, 10, 4},
+     {4, 8, 1, 4, 4},
+     {4, 2, 1, 7, 8},
+     {kTfLitePaddingValid, 1, 1, kTfLiteActNone, 1, 1, kTfLiteNoType},
+     true,
+     false},
+    // 1xN, SAME padding, stride_w 2 (generic 1xN).  <- Float1xNSameStride2
+    {"Float1xNSameStride2",
+     {4, 1, 1, 10, 4},
+     {4, 8, 1, 4, 4},
+     {4, 1, 1, 5, 8},
+     {kTfLitePaddingSame, 2, 1, kTfLiteActNone, 1, 1, kTfLiteNoType},
+     true,
+     false},
+    // 1x3 kernel (CMSIS-NN specialized k3 path).  <- Float1x3
+    {"Float1x3",
+     {4, 1, 1, 8, 4},
+     {4, 4, 1, 3, 4},
+     {4, 1, 1, 6, 4},
+     {kTfLitePaddingValid, 1, 1, kTfLiteActNone, 1, 1, kTfLiteNoType},
+     true,
+     false},
+    // 3x3 kernel, SAME, Relu (CMSIS-NN patch-GEMM path).  <- Float3x3SameRelu
+    {"Float3x3SameRelu",
+     {4, 1, 5, 5, 4},
+     {4, 8, 3, 3, 4},
+     {4, 1, 5, 5, 8},
+     {kTfLitePaddingSame, 1, 1, kTfLiteActRelu, 1, 1, kTfLiteNoType},
+     true,
+     false},
+    // 3x3 kernel, stride 2, Relu6, batch 2.  <- Float3x3ValidStride2Relu6
+    {"Float3x3ValidStride2Relu6",
+     {4, 2, 7, 7, 8},
+     {4, 8, 3, 3, 8},
+     {4, 2, 3, 3, 8},
+     {kTfLitePaddingValid, 2, 2, kTfLiteActRelu6, 1, 1, kTfLiteNoType},
+     true,
+     false},
+    // 3x3 kernel, dilation 2 (CMSIS-NN patch-GEMM path).  <- Float3x3Dilation2
+    {"Float3x3Dilation2",
+     {4, 1, 7, 7, 2},
+     {4, 8, 3, 3, 2},
+     {4, 1, 3, 3, 8},
+     {kTfLitePaddingValid, 1, 1, kTfLiteActNone, 2, 2, kTfLiteNoType},
+     true,
+     false},
+    // 3x3 kernel, dilation 2, SAME, 4 out ch (direct loop path).
+    // <- Float3x3Dilation2Direct
+    {"Float3x3Dilation2Direct",
+     {4, 1, 6, 6, 2},
+     {4, 4, 3, 3, 2},
+     {4, 1, 6, 6, 4},
+     {kTfLitePaddingSame, 1, 1, kTfLiteActNone, 2, 2, kTfLiteNoType},
+     true,
+     false},
+    // 3x3, SAME, inexact data spanning multiple patch-GEMM tiles with a
+    // remainder; 9 out and 5 in channels (not multiples of 4).
+    // <- FloatPatchGemmMultiTileInexact
+    {"FloatPatchGemmMultiTileInexact",
+     {4, 1, 6, 7, 5},
+     {4, 9, 3, 3, 5},
+     {4, 1, 6, 7, 9},
+     {kTfLitePaddingSame, 1, 1, kTfLiteActNone, 1, 1, kTfLiteNoType},
+     true,
+     true},
+    // 2x2 kernel, SAME asymmetric padding (patch-GEMM path).
+    // <- Float2x2SameAsymmetricPadding
+    {"Float2x2SameAsymmetricPadding",
+     {4, 1, 5, 5, 4},
+     {4, 8, 2, 2, 4},
+     {4, 1, 5, 5, 8},
+     {kTfLitePaddingSame, 1, 1, kTfLiteActNone, 1, 1, kTfLiteNoType},
+     true,
+     false},
+    // 4x4 kernel, SAME, stride 2, asymmetric padding; 7 out, 5 in channels
+    // (direct loop path).  <- Float4x4SameStride2AsymmetricPadding
+    {"Float4x4SameStride2AsymmetricPadding",
+     {4, 1, 7, 7, 5},
+     {4, 7, 4, 4, 5},
+     {4, 1, 4, 4, 7},
+     {kTfLitePaddingSame, 2, 2, kTfLiteActNone, 1, 1, kTfLiteNoType},
+     true,
+     false},
+    // 1x2 kernel, SAME asymmetric padding; 5 out, 3 in channels (generic 1xN).
+    // <- Float1x2SameAsymmetricPadding
+    {"Float1x2SameAsymmetricPadding",
+     {4, 1, 1, 9, 3},
+     {4, 5, 1, 2, 3},
+     {4, 1, 1, 9, 5},
+     {kTfLitePaddingSame, 1, 1, kTfLiteActNone, 1, 1, kTfLiteNoType},
+     true,
+     false},
+    // 1x1 kernel, 3 out and 5 in channels (CMSIS-NN 1x1 path).
+    // <- Float1x1OutChannels3
+    {"Float1x1OutChannels3",
+     {4, 1, 3, 5, 5},
+     {4, 3, 1, 1, 5},
+     {4, 1, 3, 5, 3},
+     {kTfLitePaddingValid, 1, 1, kTfLiteActNone, 1, 1, kTfLiteNoType},
+     true,
+     false},
+    // stride_h 2, stride_w 1, dilation_h 1, dilation_w 2 (patch-GEMM path).
+    // <- FloatStrideH2W1DilationH1W2
+    {"FloatStrideH2W1DilationH1W2",
+     {4, 1, 7, 8, 4},
+     {4, 8, 3, 3, 4},
+     {4, 1, 3, 4, 8},
+     {kTfLitePaddingValid, 1, 2, kTfLiteActNone, 2, 1, kTfLiteNoType},
+     true,
+     false},
+    // stride_h 1, stride_w 2, dilation_h 2, dilation_w 1 (direct loop path).
+    // <- FloatStrideH1W2DilationH2W1
+    {"FloatStrideH1W2DilationH2W1",
+     {4, 1, 7, 8, 2},
+     {4, 4, 3, 3, 2},
+     {4, 1, 3, 3, 4},
+     {kTfLitePaddingValid, 2, 1, kTfLiteActNone, 1, 2, kTfLiteNoType},
+     true,
+     false},
+#if defined(CMSIS_NN)
+    // 3x3 kernel, SAME, without a bias tensor (CMSIS-NN patch-GEMM path).
+    // Only built for CMSIS-NN: the Xtensa Vision P6 float kernel requires a
+    // non-null bias and fails in prepare without one.  <- Float3x3NoBias
+    {"Float3x3NoBias",
+     {4, 1, 5, 5, 4},
+     {4, 8, 3, 3, 4},
+     {4, 1, 5, 5, 8},
+     {kTfLitePaddingSame, 1, 1, kTfLiteActNone, 1, 1, kTfLiteNoType},
+     false,
+     false},
+#endif  // defined(CMSIS_NN)
+};
+
+// Builds a RuntimeShape from a {rank, d0, d1, ...} array.
+RuntimeShape RuntimeShapeFromInts(const int* shape) {
+  RuntimeShape runtime_shape(shape[0]);
+  for (int i = 0; i < shape[0]; ++i) {
+    runtime_shape.SetDim(i, shape[i + 1]);
+  }
+  return runtime_shape;
+}
+
+// Runs one float convolution twice: once through Register_CONV_2D() (the kernel
+// under test, which is CMSIS-NN in a CMSIS-NN build) and once through the
+// portable reference_ops::Conv, then checks that the two outputs agree. Inputs,
+// filter and bias use the same procedural pattern as TestConvFloatPattern
+// (seeds 1, 2 and 3). This is a differential test: the expected values are
+// computed, not hardcoded.
+void TestConvFloatDifferential(const ConvFloatTestCase& tc, float* input_data,
+                               float* filter_data, float* bias_data,
+                               float* output_data, float* reference_data) {
+  // IntArrayFromInts reinterprets the array as a TfLiteIntArray, so copy the
+  // shapes out of the const table into mutable locals.
+  int input_shape[5];
+  int filter_shape[5];
+  int output_shape[5];
+  memcpy(input_shape, tc.input_shape, sizeof(input_shape));
+  memcpy(filter_shape, tc.filter_shape, sizeof(filter_shape));
+  memcpy(output_shape, tc.output_shape, sizeof(output_shape));
+  int bias_shape[] = {1, tc.filter_shape[1]};
+
+  TfLiteIntArray* input_dims = IntArrayFromInts(input_shape);
+  TfLiteIntArray* filter_dims = IntArrayFromInts(filter_shape);
+  TfLiteIntArray* output_dims = IntArrayFromInts(output_shape);
+  const int input_count = ElementCount(*input_dims);
+  const int filter_count = ElementCount(*filter_dims);
+  const int output_count = ElementCount(*output_dims);
+  const int bias_count = tc.filter_shape[1];
+  ASSERT_LE(input_count, kConvDiffMaxInputElements);
+  ASSERT_LE(filter_count, kConvDiffMaxFilterElements);
+  ASSERT_LE(bias_count, kConvDiffMaxBiasElements);
+  ASSERT_LE(output_count, kConvDiffMaxOutputElements);
+
+  void (*fill)(float*, int, int) =
+      tc.inexact_data ? FillConvTestPatternInexact : FillConvTestPattern;
+  fill(input_data, input_count, 1);
+  fill(filter_data, filter_count, 2);
+  if (tc.has_bias) {
+    fill(bias_data, bias_count, 3);
+  }
+
+  // Run the kernel under test through KernelRunner.
+  TfLiteConvParams conv_params = tc.params;
+  TfLiteTensor tensors[kConvMaxTensors];
+  int tensors_size = 0;
+  tensors[tensors_size++] = CreateTensor(input_data, input_dims);
+  tensors[tensors_size++] = CreateTensor(filter_data, filter_dims);
+  if (tc.has_bias) {
+    tensors[tensors_size++] =
+        CreateTensor(bias_data, IntArrayFromInts(bias_shape));
+  }
+  tensors[tensors_size++] = CreateTensor(output_data, output_dims);
+  int inputs_with_bias[] = {3, 0, 1, 2};
+  int inputs_without_bias[] = {2, 0, 1};
+  int* inputs_array_data = tc.has_bias ? inputs_with_bias : inputs_without_bias;
+  int outputs_array_data[] = {1, tensors_size - 1};
+  micro::KernelRunner runner(Register_CONV_2D(), tensors, tensors_size,
+                             IntArrayFromInts(inputs_array_data),
+                             IntArrayFromInts(outputs_array_data),
+                             &conv_params);
+  ASSERT_EQ(runner.InitAndPrepare(reinterpret_cast<const char*>(&conv_params)),
+            kTfLiteOk);
+  ASSERT_EQ(runner.Invoke(), kTfLiteOk);
+
+  // Compute the expected output with the portable reference kernel.
+  int out_height = 0;
+  int out_width = 0;
+  micro::ConvParams op_params;
+  const TfLitePaddingValues padding = micro::ComputePaddingHeightWidth(
+      tc.params.stride_height, tc.params.stride_width,
+      tc.params.dilation_height_factor, tc.params.dilation_width_factor,
+      tc.input_shape[2], tc.input_shape[3], tc.filter_shape[2],
+      tc.filter_shape[3], tc.params.padding, &out_height, &out_width);
+  op_params.padding_values.height = padding.height;
+  op_params.padding_values.width = padding.width;
+  op_params.stride_height = tc.params.stride_height;
+  op_params.stride_width = tc.params.stride_width;
+  op_params.dilation_height_factor = tc.params.dilation_height_factor;
+  op_params.dilation_width_factor = tc.params.dilation_width_factor;
+  micro::CalculateActivationRange(tc.params.activation,
+                                  &op_params.float_activation_min,
+                                  &op_params.float_activation_max);
+
+  const RuntimeShape input_rt = RuntimeShapeFromInts(input_shape);
+  const RuntimeShape filter_rt = RuntimeShapeFromInts(filter_shape);
+  const RuntimeShape output_rt = RuntimeShapeFromInts(output_shape);
+  // Build the bias shape as a named local and pass it directly. Selecting it
+  // with `tc.has_bias ? bias_rt : RuntimeShape()` would make the ternary a
+  // prvalue and copy-construct a RuntimeShape; that copy is miscompiled by
+  // arm-none-eabi-g++ at -O2 (the copy's dim becomes 0), so FlatSize() returns
+  // 0 and the reference kernel's DCHECK on the bias shape aborts into an
+  // infinite loop. When there is no bias the shape is empty and unused because
+  // bias_data is null.
+  RuntimeShape bias_rt(tc.has_bias ? 1 : 0);
+  if (tc.has_bias) {
+    bias_rt.SetDim(0, bias_count);
+  }
+  const RuntimeShape im2col_rt;
+  micro::reference_ops::Conv(op_params, input_rt, input_data, filter_rt,
+                             filter_data, bias_rt,
+                             tc.has_bias ? bias_data : nullptr, output_rt,
+                             reference_data, im2col_rt, nullptr);
+
+  // Exact patterns must match to 1e-5; inexact patterns may differ by a few
+  // ULP depending on accumulation order, so a small relative term is added.
+  const float rel_tolerance = tc.inexact_data ? 1e-5f : 0.0f;
+  for (int i = 0; i < output_count; ++i) {
+    EXPECT_NEAR(reference_data[i], output_data[i],
+                1e-5f + rel_tolerance * std::fabs(reference_data[i]));
+  }
+}
+
 }  // namespace
 }  // namespace testing
 }  // namespace tflite
+
+// This test covers the CMSIS-NN float32 CONV_2D dispatch and is only built for
+// CMSIS-NN. Other ports (notably Xtensa Vision P6) require a non-null bias and
+// fail in prepare when the optional bias tensor is omitted.
+#if defined(CMSIS_NN)
+TEST(ConvTest, OptionalBiasShouldPrepareAndInvoke) {
+  using tflite::testing::CreateTensor;
+  using tflite::testing::IntArrayFromInts;
+  int input_shape[] = {4, 1, 2, 2, 1};
+  int filter_shape[] = {4, 1, 1, 1, 1};
+  int output_shape[] = {4, 1, 2, 2, 1};
+  float input_data[] = {1, 2, 3, 4};
+  float filter_data[] = {2};
+  float output_data[] = {0, 0, 0, 0};
+  TfLiteTensor tensors[] = {
+      CreateTensor(input_data, IntArrayFromInts(input_shape)),
+      CreateTensor(filter_data, IntArrayFromInts(filter_shape)),
+      {},
+      CreateTensor(output_data, IntArrayFromInts(output_shape)),
+  };
+  int inputs_data[] = {3, 0, 1, kTfLiteOptionalTensor};
+  int outputs_data[] = {1, 3};
+  TfLiteConvParams params = {kTfLitePaddingValid, 1, 1, kTfLiteActNone, 1, 1,
+                             kTfLiteNoType};
+  tflite::micro::KernelRunner runner(tflite::Register_CONV_2D(), tensors, 4,
+                                     IntArrayFromInts(inputs_data),
+                                     IntArrayFromInts(outputs_data), &params);
+
+  ASSERT_EQ(runner.InitAndPrepare(reinterpret_cast<const char*>(&params)),
+            kTfLiteOk);
+  ASSERT_EQ(runner.Invoke(), kTfLiteOk);
+  const float expected[] = {2, 4, 6, 8};
+  for (int i = 0; i < 4; ++i) {
+    EXPECT_EQ(output_data[i], expected[i]);
+  }
+}
+#endif  // defined(CMSIS_NN)
 
 TEST(ConvTest, SimpleTestQuantized4bitPerChannel) {
   const int output_dims_count = 12;
@@ -1142,6 +1549,48 @@ TEST(ConvTest, Int8Filter8x3x3x3PerChannelScaleRelu6ShouldMatchGolden) {
                       output_dims_count, &conv_params,
                       tflite::Register_CONV_2D(), output_data,
                       1.0 /* tolerance */);
+}
+
+// Grouped convolution (2 groups); not supported by the CMSIS-NN float kernel,
+// so it must fall back to the reference kernel.
+TEST(ConvTest, FloatGroupedConvFallsBackToReference) {
+  int input_shape[] = {4, 1, 3, 3, 4};
+  int filter_shape[] = {4, 4, 2, 2, 2};
+  int bias_shape[] = {1, 4};
+  int output_shape[] = {4, 1, 2, 2, 4};
+  static float input_data[1 * 3 * 3 * 4];
+  static float filter_data[4 * 2 * 2 * 2];
+  static float bias_data[4];
+  static float output_data[1 * 2 * 2 * 4];
+  static const float kGolden[1 * 2 * 2 * 4] = {
+      -1,   -1.8125, -0.5,   2,       1.25, -0.8125, 0.9375, 2.75,
+      1.25, -1.0625, -0.125, -0.8125, -1,   0.5,     1.875,  0.5};
+  TfLiteConvParams conv_params = {
+      kTfLitePaddingValid, 1, 1, kTfLiteActNone, 1, 1, kTfLiteNoType};
+
+  tflite::testing::TestConvFloatPattern(
+      input_shape, input_data, filter_shape, filter_data, bias_shape, bias_data,
+      output_shape, kGolden, output_data, &conv_params);
+}
+
+// Differential test: for every case in kConvFloatCases, compare the kernel
+// under test against the portable reference_ops::Conv over a compact table of
+// shapes and params (kernel sizes, SAME/VALID padding, strides, dilation, Relu/
+// Relu6/None activations, asymmetric padding, patch-GEMM multi-tile/inexact
+// tiling, and a no-bias case for CMSIS-NN). Inputs, filter and bias are
+// generated procedurally and expected values are computed, not hardcoded.
+TEST(ConvTest, FloatDispatchMatchesReference) {
+  static float input_data[tflite::testing::kConvDiffMaxInputElements];
+  static float filter_data[tflite::testing::kConvDiffMaxFilterElements];
+  static float bias_data[tflite::testing::kConvDiffMaxBiasElements];
+  static float output_data[tflite::testing::kConvDiffMaxOutputElements];
+  static float reference_data[tflite::testing::kConvDiffMaxOutputElements];
+  for (const auto& test_case : tflite::testing::kConvFloatCases) {
+    MicroPrintf("  conv float case: %s", test_case.name);
+    tflite::testing::TestConvFloatDifferential(test_case, input_data,
+                                               filter_data, bias_data,
+                                               output_data, reference_data);
+  }
 }
 
 TF_LITE_MICRO_TESTS_MAIN
