@@ -13,8 +13,6 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
-#include <cstdio>
-
 #include "signal/micro/kernels/fft_flexbuffers_generated_data.h"
 #include "signal/testdata/fft_test_data.h"
 #include "tensorflow/lite/micro/kernels/kernel_runner.h"
@@ -481,6 +479,25 @@ TEST(FftTest, FftAutoScaleTestScaleBit) {
             tflite::testing::TestFFTAutoScale(
                 shape, input, shape, golden, scale_bit_shape, scale_bit_golden,
                 *registration, nullptr, 0, output, &scale_bit));
+}
+
+TEST(FftTest, FftAutoScaleNegativeFullScale) {
+  constexpr int kSize = 8;
+  const int16_t frames[][kSize] = {
+      {INT16_MIN, 1, 0, 0, 0, 0, 0, 0},
+      {1, 0, 0, 0, 0, 0, 0, INT16_MIN},
+  };
+  int shape[] = {1, kSize};
+  int scale_shape[] = {0};
+  const TFLMRegistration* registration =
+      tflite::tflm_signal::Register_FFT_AUTO_SCALE();
+  for (const auto& frame : frames) {
+    int16_t output[kSize] = {};
+    int32_t scale = -1;
+    EXPECT_EQ(kTfLiteOk, tflite::testing::TestFFTAutoScale(
+                             shape, frame, shape, frame, scale_shape, 0,
+                             *registration, nullptr, 0, output, &scale));
+  }
 }
 
 TEST(FftTest, FftAutoScaleTestLarge) {

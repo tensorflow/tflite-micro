@@ -67,16 +67,16 @@ int16_t MaxAbs16(const int16_t* input, int size) {
     XCHAL_HAVE_HIFI3
   return XtensaMaxAbs16(input, size);
 #else
-  int16_t max = 0;
+  int32_t max = 0;
   for (int i = 0; i < size; i++) {
-    const int16_t value = input[i];
-    if (value > max) {
-      max = value;
-    } else if (-value > max) {
-      max = -value;
+    const int32_t value = input[i];
+    const int32_t magnitude = value < 0 ? -value : value;
+    if (magnitude > max) {
+      max = magnitude;
     }
   }
-  return max;
+  // The magnitude of INT16_MIN does not fit in the return type.
+  return max > INT16_MAX ? INT16_MAX : static_cast<int16_t>(max);
 #endif
 }
 
