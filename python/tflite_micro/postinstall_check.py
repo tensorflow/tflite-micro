@@ -81,7 +81,7 @@ def model_editor_test():
     resources.files(__package__).joinpath("sine_float.tflite").read_bytes()
   )
   model = model_editor.read(model_data)
-  rebuilt = model_editor.read(bytes(model.build()))
+  rebuilt = model_editor.read(model.build())
 
   names = [t.name for t in model.subgraphs[0].tensors]
   rebuilt_names = [t.name for t in rebuilt.subgraphs[0].tensors]

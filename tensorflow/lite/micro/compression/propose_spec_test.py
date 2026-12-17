@@ -87,7 +87,7 @@ def build_single_constant(
     name=name,
   )
   add_reader(sg, tensor)
-  return bytes(model.build())
+  return model.build()
 
 
 # Four values that recur in every row and every column of a 32x16 tensor,
@@ -147,7 +147,7 @@ def build_test_model() -> bytes:
   sg.inputs = [act_in]
   sg.outputs = [act_out]
 
-  return bytes(model.build())
+  return model.build()
 
 
 def per_channel_values() -> np.ndarray:
@@ -185,7 +185,7 @@ def build_shared_buffer_model() -> bytes:
   )
   add_reader(sg, first)
   add_reader(sg, second)
-  return bytes(model.build())
+  return model.build()
 
 
 def build_unlisted_alias_model() -> bytes:
@@ -199,7 +199,7 @@ def build_unlisted_alias_model() -> bytes:
     shape=PAIR_SHAPE, dtype=FLOAT32, buffer=shared, name="alias"
   )
   add_reader(sg, alias)
-  return bytes(model.build())
+  return model.build()
 
 
 def build_two_subgraph_model() -> bytes:
@@ -224,7 +224,7 @@ def build_two_subgraph_model() -> bytes:
       shape=PAIR_SHAPE, dtype=FLOAT32, buffer=shared, name=f"shared{i}"
     )
     add_reader(sg, alias)
-  return bytes(model.build())
+  return model.build()
 
 
 def build_quantized_readers_model() -> bytes:
@@ -243,7 +243,7 @@ def build_quantized_readers_model() -> bytes:
   )
   for _ in range(3):
     add_reader(sg, weights)
-  return bytes(model.build())
+  return model.build()
 
 
 def build_two_inputs_model() -> bytes:
@@ -264,7 +264,7 @@ def build_two_inputs_model() -> bytes:
   sg.add_operator(
     opcode=tflite.BuiltinOperator.ADD, inputs=[a, b], outputs=[out]
   )
-  return bytes(model.build())
+  return model.build()
 
 
 def entries(text: str) -> dict:
@@ -390,7 +390,7 @@ class TestConsumerGrouping(unittest.TestCase):
       sg.add_operator(
         opcode=tflite.BuiltinOperator.ADD, inputs=[act, const], outputs=[out]
       )
-    text = propose(bytes(model.build()))
+    text = propose(model.build())
     self.assertEqual(text.count("input 1 of ADD"), 1)
 
 
@@ -567,7 +567,7 @@ class TestConstantInputs(unittest.TestCase):
       name="values",
     )
     add_pad(sg, values, paddings)
-    cls.text = propose(bytes(model.build()), min_savings=0)
+    cls.text = propose(model.build(), min_savings=0)
     cls.entries = entries(cls.text)
 
   def test_required_constant_excluded_by_its_kernel(self):
@@ -611,7 +611,7 @@ class TestReaders(unittest.TestCase):
     )
     if as_output:
       sg.outputs = [const]
-    return bytes(model.build())
+    return model.build()
 
   def test_unread_constant_left_out(self):
     text = propose(self.build(as_output=False))
@@ -634,7 +634,7 @@ class TestVariableTensor(unittest.TestCase):
     )
     state.is_variable = True
     add_reader(sg, state)
-    text = propose(bytes(model.build()), min_savings=0)
+    text = propose(model.build(), min_savings=0)
     self.assertEqual(entries(text), {})
     self.assertNotIn("state", text)
 
@@ -657,7 +657,7 @@ class TestTensorNames(unittest.TestCase):
       data=np.arange(256, dtype=np.float32),
       name="unread\ntensors: []",
     )
-    text = propose(bytes(model.build()))
+    text = propose(model.build())
     self.assertEqual(entries(text), {(0, 0): (1, None)})
 
 
@@ -667,7 +667,7 @@ class TestEmptyProposal(unittest.TestCase):
     model = model_editor.Model()
     sg = model.add_subgraph()
     sg.add_tensor(shape=(1,), dtype=FLOAT32, name="act")
-    text = propose(bytes(model.build()))
+    text = propose(model.build())
     self.assertEqual(spec.parse_yaml(text), [])
 
 

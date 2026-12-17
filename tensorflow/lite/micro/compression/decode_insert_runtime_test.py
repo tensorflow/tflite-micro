@@ -189,7 +189,7 @@ def _compress_and_insert(model, coordinates):
 
 def _run(model, x0=None, alt_memory_size=0):
   """Build the model and run one inference on the TFLM interpreter."""
-  flatbuffer = bytes(model.build())
+  flatbuffer = model.build()
   interpreter = runtime.Interpreter.from_bytes(
     flatbuffer,
     custom_op_registerers=[],

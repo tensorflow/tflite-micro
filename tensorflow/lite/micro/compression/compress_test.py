@@ -576,7 +576,7 @@ class TestSharedBufferCompression(unittest.TestCase):
         )
       ]
     )
-    return bytes(model.build())
+    return model.build()
 
   def _decode_ops(self, model):
     return [
@@ -708,7 +708,7 @@ class TestConstantInputs(unittest.TestCase):
         )
       ]
     )
-    return bytes(model.build())
+    return model.build()
 
   _SPECS = [
     spec.Tensor(
