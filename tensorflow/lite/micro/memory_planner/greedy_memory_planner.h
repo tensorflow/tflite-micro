@@ -108,6 +108,11 @@ class GreedyMemoryPlanner : public MicroMemoryPlanner {
     return per_buffer_size;
   }
 
+  size_t GetScratchBufferSize(size_t buffer_count,
+                              size_t /*available_bytes*/) const override {
+    return buffer_count * per_buffer_size();
+  }
+
   // Returns False because the GreedyMemoryPlanner doesn't preserves all tensors
   // after invocation. Do to the fact that tensors that tensor data for tensors
   // that aren't being used during a phase of invocation are overwritten.

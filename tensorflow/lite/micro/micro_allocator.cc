@@ -638,8 +638,30 @@ TfLiteStatus MicroAllocator::FinishPrepareNodeAllocations(int node_id) {
 }
 
 size_t MicroAllocator::used_bytes() const {
-  return non_persistent_buffer_allocator_->GetNonPersistentUsedBytes() +
-         persistent_buffer_allocator_->GetPersistentUsedBytes();
+  return non_persistent_used_bytes() + persistent_used_bytes();
+}
+
+size_t MicroAllocator::persistent_used_bytes() const {
+  return persistent_buffer_allocator_->GetPersistentUsedBytes();
+}
+
+size_t MicroAllocator::non_persistent_used_bytes() const {
+  return non_persistent_buffer_allocator_->GetNonPersistentUsedBytes();
+}
+
+size_t MicroAllocator::peak_non_persistent_used_bytes() const {
+  return non_persistent_buffer_allocator_->GetPeakNonPersistentUsedBytes();
+}
+
+size_t MicroAllocator::required_bytes() const {
+  const size_t alignment = MicroArenaBufferAlignment();
+  // A separate persistent arena needs its own alignment padding. A shared
+  // arena tracks the combined peak directly and ignores this argument.
+  const size_t persistent_size =
+      AlignSizeUp(persistent_used_bytes(), alignment);
+  const size_t peak = non_persistent_buffer_allocator_->GetPeakUsedBytes(
+      persistent_size, alignment);
+  return AlignSizeUp(peak, alignment);
 }
 
 TfLiteStatus MicroAllocator::AllocateNodeAndRegistrations(
@@ -917,18 +939,35 @@ TfLiteStatus MicroAllocator::CommitStaticMemoryPlan(
   int allocation_info_count = builder.AllocationCount();
   AllocationInfo* allocation_info = builder.Finish();
 
-  // Remaining arena size that memory planner can use for calculating offsets.
-  size_t remaining_arena_size =
+  // Reserving all free memory here would make the measured peak depend on
+  // the size of the arena supplied by the caller.
+  size_t buffer_count = 0;
+  for (int i = 0; i < allocation_info_count; ++i) {
+    if (allocation_info[i].needs_allocating) {
+      ++buffer_count;
+    }
+  }
+  const size_t available_bytes =
       non_persistent_buffer_allocator_->GetAvailableMemory(
           MicroArenaBufferAlignment());
+  const size_t requested_bytes =
+      memory_planner_->GetScratchBufferSize(buffer_count, available_bytes);
+  if (requested_bytes > available_bytes) {
+    MicroPrintf("Planner needs %u bytes, only %u available",
+                static_cast<unsigned>(requested_bytes),
+                static_cast<unsigned>(available_bytes));
+    return kTfLiteError;
+  }
+  const size_t planner_bytes =
+      AlignSizeUp(requested_bytes, MicroArenaBufferAlignment());
   uint8_t* planner_arena = non_persistent_buffer_allocator_->AllocateTemp(
-      remaining_arena_size, MicroArenaBufferAlignment());
+      planner_bytes, MicroArenaBufferAlignment());
 
   if (planner_arena == nullptr) {
     return kTfLiteError;
   }
 
-  memory_planner_->Init(planner_arena, remaining_arena_size);
+  TF_LITE_ENSURE_STATUS(memory_planner_->Init(planner_arena, planner_bytes));
   TF_LITE_ENSURE_STATUS(
       CreatePlan(memory_planner_, allocation_info, allocation_info_count));
 

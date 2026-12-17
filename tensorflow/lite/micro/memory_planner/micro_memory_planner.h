@@ -72,6 +72,13 @@ class MicroMemoryPlanner {
   // Calculated layout offset for the N-th buffer added to the planner.
   virtual TfLiteStatus GetOffsetForBuffer(int buffer_index, int* offset) = 0;
 
+  // Existing custom planners receive all available space. Planners with a
+  // known bound can request just what they need so the arena peak is useful.
+  virtual size_t GetScratchBufferSize(size_t /*buffer_count*/,
+                                      size_t available_bytes) const {
+    return available_bytes;
+  }
+
   // Provides the scratch buffer in case that the memory planner needs it.
   // The lifetime of scratch buffers lifetime lasts until the static memory plan
   // is committed.

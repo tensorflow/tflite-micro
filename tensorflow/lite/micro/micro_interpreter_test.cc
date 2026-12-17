@@ -57,6 +57,36 @@ class MockProfiler : public MicroProfilerInterface {
 }  // namespace
 }  // namespace tflite
 
+TEST(MicroInterpreterTest, ReuseReportedArenaSize) {
+  const tflite::Model* model = tflite::testing::GetSimpleMockModel();
+  tflite::testing::TestingOpResolver resolver;
+  ASSERT_EQ(kTfLiteOk, tflite::testing::GetTestingOpResolver(resolver));
+  alignas(tflite::MicroArenaBufferAlignment()) uint8_t arena[2048];
+  size_t required;
+  {
+    tflite::MicroInterpreter interpreter(model, resolver, arena, sizeof(arena));
+    ASSERT_EQ(kTfLiteOk, interpreter.AllocateTensors());
+    interpreter.input(0)->data.i32[0] = 21;
+    ASSERT_EQ(kTfLiteOk, interpreter.Invoke());
+    required = interpreter.arena_required_bytes();
+    EXPECT_EQ(0u, required % tflite::MicroArenaBufferAlignment());
+    EXPECT_LT(required, sizeof(arena));
+    EXPECT_EQ(interpreter.arena_used_bytes(),
+              interpreter.arena_persistent_used_bytes() +
+                  interpreter.arena_non_persistent_used_bytes());
+    EXPECT_GE(required, interpreter.arena_used_bytes());
+    EXPECT_GT(interpreter.arena_peak_non_persistent_used_bytes(),
+              interpreter.arena_non_persistent_used_bytes());
+  }
+
+  tflite::MicroInterpreter exact(model, resolver, arena, required);
+  ASSERT_EQ(kTfLiteOk, exact.AllocateTensors());
+  exact.input(0)->data.i32[0] = 21;
+  ASSERT_EQ(kTfLiteOk, exact.Invoke());
+  EXPECT_EQ(42, exact.output(0)->data.i32[0]);
+  EXPECT_EQ(required, exact.arena_required_bytes());
+}
+
 TEST(MicroInterpreterTest, TestInterpreter) {
   const tflite::Model* model = tflite::testing::GetSimpleMockModel();
   EXPECT_NE(nullptr, model);

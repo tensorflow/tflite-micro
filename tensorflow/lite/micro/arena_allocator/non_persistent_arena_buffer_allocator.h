@@ -70,6 +70,7 @@ class NonPersistentArenaBufferAllocator : public INonPersistentBufferAllocator {
 
   // Returns the size of non-persistent buffer in use.
   size_t GetNonPersistentUsedBytes() const override;
+  size_t GetPeakNonPersistentUsedBytes() const override { return peak_bytes_; }
 
   // Returns the number of bytes available with a given alignment. This number
   // takes in account any temporary allocations.
@@ -90,6 +91,7 @@ class NonPersistentArenaBufferAllocator : public INonPersistentBufferAllocator {
   // next_temp_ points to the next available temp buffer allocation address and
   // its range is between head_temp_ and buffer_tail_
   uint8_t* next_temp_;
+  size_t peak_bytes_ = 0;
 
   // XOR Check sum for outstanding temp buffers.
   // If all temp buffers are deallocated OR no temp buffers are allocated,

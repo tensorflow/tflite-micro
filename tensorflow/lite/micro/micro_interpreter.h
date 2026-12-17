@@ -125,13 +125,21 @@ class MicroInterpreter {
   // arena.
   TfLiteStatus PrepareNodeAndRegistrationDataFromFlatbuffer();
 
-  // For debugging only.
-  // Returns the actual used arena in bytes. This method gives the optimal arena
-  // size. It's only available after `AllocateTensors` has been called.
-  // Note that normally `tensor_arena` requires 16 bytes alignment to fully
-  // utilize the space. If it's not the case, the optimal arena size would be
-  // arena_used_bytes() + 16.
+  // Current usage can fall after temporary allocations are reset.
   size_t arena_used_bytes() const { return allocator_.used_bytes(); }
+  size_t arena_persistent_used_bytes() const {
+    return allocator_.persistent_used_bytes();
+  }
+  size_t arena_non_persistent_used_bytes() const {
+    return allocator_.non_persistent_used_bytes();
+  }
+  size_t arena_peak_non_persistent_used_bytes() const {
+    return allocator_.peak_non_persistent_used_bytes();
+  }
+
+  // Size for an aligned arena based on allocations observed so far. Call
+  // after exercising the model, including any optional tensor accessors.
+  size_t arena_required_bytes() const { return allocator_.required_bytes(); }
 
   // Returns True if all Tensors are being preserved
   // TODO(b/297106074) : revisit making C++ example or test for

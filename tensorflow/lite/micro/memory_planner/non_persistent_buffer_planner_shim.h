@@ -114,6 +114,7 @@ class NonPersistentMemoryPlannerShim : public MicroMemoryPlanner {
   TfLiteStatus AddBuffer(int size, int first_time_used,
                          int last_time_used) override;
   size_t GetMaximumMemorySize() override;
+  size_t GetScratchBufferSize(size_t, size_t) const override { return 0; }
   int GetBufferCount() override;
 
   // Returns False because the NonPersistentMemoryPlannerShim doesn't preserves
