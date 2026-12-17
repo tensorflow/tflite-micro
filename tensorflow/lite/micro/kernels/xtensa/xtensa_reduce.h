@@ -50,6 +50,12 @@ TfLiteStatus ReducePrepareMaxHifi(TfLiteContext* context, TfLiteNode* node);
 TfLiteStatus ReduceEvalMeanHifi(TfLiteContext* context, TfLiteNode* node,
                                 const XtensaReduceOpData& data);
 
+TfLiteStatus ReduceEvalMeanInt8Hifi(TfLiteContext* context, TfLiteNode* node,
+                                    const XtensaReduceOpData& data);
+
+TfLiteStatus ReduceEvalMeanInt16Hifi(TfLiteContext* context, TfLiteNode* node,
+                                     const XtensaReduceOpData& data);
+
 TfLiteStatus ReduceEvalMaxHifi(TfLiteContext* context, TfLiteNode* node,
                                const XtensaReduceOpData& data);
 

@@ -1083,6 +1083,205 @@ TEST(ReduceTest, MeanInt16NegativeAxesAndScalarOutput) {
       /*output_zero_point=*/5, tflite::Register_MEAN(), &params, 1.0f);
 }
 
+TEST(ReduceTest, MeanSpecializedFloat322DKeepDims) {
+  float output_data[tflite::testing::kOutputElements2D];
+  TfLiteReducerParams params = {true};
+
+  tflite::testing::TestReduceOp<float>(
+      tflite::testing::kInputShape2D, tflite::testing::kInputData2D,
+      tflite::testing::kAxisShape2D, tflite::testing::kAxisData2D,
+      tflite::testing::kOutputShape2D, output_data,
+      tflite::testing::kGoldenData2D, tflite::Register_MEAN_FLOAT32(), &params);
+}
+
+TEST(ReduceTest, MeanSpecializedFloat324DKeepDims) {
+  float output_data[tflite::testing::kOutputElements4D];
+  TfLiteReducerParams params = {true};
+
+  tflite::testing::TestReduceOp<float>(
+      tflite::testing::kInputShape4D, tflite::testing::kInputData4D,
+      tflite::testing::kAxisShape4D, tflite::testing::kAxisData4D,
+      tflite::testing::kOutputShape4D, output_data,
+      tflite::testing::kGoldenData4D, tflite::Register_MEAN_FLOAT32(), &params);
+}
+
+TEST(ReduceTest, MeanSpecializedInt84DKeepDims) {
+  int8_t expected_output_data_quant[tflite::testing::kOutputElements4D];
+  int8_t output_data_quant[tflite::testing::kOutputElements4D];
+  int8_t input_data_quant[tflite::testing::kInputElements4D];
+
+  float input_scale = 0.5f;
+  int input_zero_point = 0;
+  float output_scale = 0.5f;
+  int output_zero_point = 0;
+  TfLiteReducerParams params = {true};
+
+  tflite::testing::TestReduceOpQuantized<int8_t>(
+      tflite::testing::kInputShape4D, tflite::testing::kInputData4D,
+      input_data_quant, input_scale, input_zero_point,
+      tflite::testing::kAxisShape4D, tflite::testing::kAxisData4D,
+      tflite::testing::kOutputShape4D, tflite::testing::kGoldenData4D,
+      output_data_quant, expected_output_data_quant, output_scale,
+      output_zero_point, tflite::Register_MEAN_INT8(), &params, 1.0f);
+}
+
+TEST(ReduceTest, MeanSpecializedInt8NegativeAxesAndScalarOutput) {
+  int input_shape[] = {3, 2, 2, 2};
+  const float input_data[] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f};
+  int axis_shape[] = {1, 4};
+  const int32_t axis_data[] = {-1, 0, -2, -3};
+  int scalar_output_shape[] = {0};
+  const float expected_output_data[] = {4.5f};
+
+  TfLiteReducerParams params = {false};
+
+  int8_t input_int8[8];
+  int8_t output_int8[1];
+  int8_t expected_int8[1];
+  tflite::testing::TestReduceOpQuantized<int8_t>(
+      input_shape, input_data, input_int8, /*input_scale=*/0.25f,
+      /*input_zero_point=*/-10, axis_shape, axis_data, scalar_output_shape,
+      expected_output_data, output_int8, expected_int8, /*output_scale=*/0.5f,
+      /*output_zero_point=*/5, tflite::Register_MEAN_INT8(), &params, 1.0f);
+}
+
+TEST(ReduceTest, MeanSpecializedInt85DFallback) {
+  int input_shape[] = {5, 1, 2, 2, 1, 2};
+  const float input_data[] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f};
+  int axis_shape[] = {1, 1};
+  const int32_t axis_data[] = {4};
+  int output_shape[] = {5, 1, 2, 2, 1, 1};
+  const float expected_output_data[] = {1.5f, 3.5f, 5.5f, 7.5f};
+
+  TfLiteReducerParams params = {true};
+
+  int8_t input_int8[8];
+  int8_t output_int8[4];
+  int8_t expected_int8[4];
+  tflite::testing::TestReduceOpQuantized<int8_t>(
+      input_shape, input_data, input_int8, /*input_scale=*/0.5f,
+      /*input_zero_point=*/0, axis_shape, axis_data, output_shape,
+      expected_output_data, output_int8, expected_int8, /*output_scale=*/0.5f,
+      /*output_zero_point=*/0, tflite::Register_MEAN_INT8(), &params, 1.0f);
+}
+
+TEST(ReduceTest, MeanSpecializedInt164DKeepDims) {
+  int16_t expected_output_data_quant[tflite::testing::kOutputElements4D];
+  int16_t output_data_quant[tflite::testing::kOutputElements4D];
+  int16_t input_data_quant[tflite::testing::kInputElements4D];
+
+  float input_scale = 0.5f;
+  int input_zero_point = 0;
+  float output_scale = 0.5f;
+  int output_zero_point = 0;
+  TfLiteReducerParams params = {true};
+
+  tflite::testing::TestReduceOpQuantized<int16_t>(
+      tflite::testing::kInputShape4D, tflite::testing::kInputData4D,
+      input_data_quant, input_scale, input_zero_point,
+      tflite::testing::kAxisShape4D, tflite::testing::kAxisData4D,
+      tflite::testing::kOutputShape4D, tflite::testing::kGoldenData4D,
+      output_data_quant, expected_output_data_quant, output_scale,
+      output_zero_point, tflite::Register_MEAN_INT16(), &params, 1.0f);
+}
+
+TEST(ReduceTest, MeanSpecializedInt16NegativeAxesAndScalarOutput) {
+  int input_shape[] = {3, 2, 2, 2};
+  const float input_data[] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f};
+  int axis_shape[] = {1, 4};
+  const int32_t axis_data[] = {-1, 0, -2, -3};
+  int scalar_output_shape[] = {0};
+  const float expected_output_data[] = {4.5f};
+
+  TfLiteReducerParams params = {false};
+
+  int16_t input_int16[8];
+  int16_t output_int16[1];
+  int16_t expected_int16[1];
+  tflite::testing::TestReduceOpQuantized<int16_t>(
+      input_shape, input_data, input_int16, /*input_scale=*/0.25f,
+      /*input_zero_point=*/-10, axis_shape, axis_data, scalar_output_shape,
+      expected_output_data, output_int16, expected_int16, /*output_scale=*/0.5f,
+      /*output_zero_point=*/5, tflite::Register_MEAN_INT16(), &params, 1.0f);
+}
+
+TEST(ReduceTest, MeanSpecializedInt165DFallback) {
+  int input_shape[] = {5, 1, 2, 2, 1, 2};
+  const float input_data[] = {1.0f, 2.0f, 3.0f, 4.0f, 5.0f, 6.0f, 7.0f, 8.0f};
+  int axis_shape[] = {1, 1};
+  const int32_t axis_data[] = {4};
+  int output_shape[] = {5, 1, 2, 2, 1, 1};
+  const float expected_output_data[] = {1.5f, 3.5f, 5.5f, 7.5f};
+
+  TfLiteReducerParams params = {true};
+
+  int16_t input_int16[8];
+  int16_t output_int16[4];
+  int16_t expected_int16[4];
+  tflite::testing::TestReduceOpQuantized<int16_t>(
+      input_shape, input_data, input_int16, /*input_scale=*/0.5f,
+      /*input_zero_point=*/0, axis_shape, axis_data, output_shape,
+      expected_output_data, output_int16, expected_int16, /*output_scale=*/0.5f,
+      /*output_zero_point=*/0, tflite::Register_MEAN_INT16(), &params, 1.0f);
+}
+
+#if defined(XTENSA)
+namespace tflite {
+namespace testing {
+namespace {
+
+template <typename InputT, typename OutputT>
+void ExpectReducePrepareFailure(const TFLMRegistration& registration) {
+  int input_shape[] = {2, 2, 2};
+  int axis_shape[] = {1, 1};
+  const int32_t axis_data[] = {1};
+  int output_shape[] = {2, 2, 1};
+
+  InputT input_data[4] = {};
+  OutputT output_data[2] = {};
+
+  TfLiteTensor tensors[] = {
+      CreateTensor(input_data, IntArrayFromInts(input_shape)),
+      CreateTensor(axis_data, IntArrayFromInts(axis_shape)),
+      CreateTensor(output_data, IntArrayFromInts(output_shape)),
+  };
+
+  int inputs_array_data[] = {2, 0, 1};
+  TfLiteIntArray* inputs_array = IntArrayFromInts(inputs_array_data);
+  int outputs_array_data[] = {1, 2};
+  TfLiteIntArray* outputs_array = IntArrayFromInts(outputs_array_data);
+
+  TfLiteReducerParams params = {true};
+  micro::KernelRunner runner(registration, tensors, 3, inputs_array,
+                             outputs_array, &params);
+  EXPECT_NE(kTfLiteOk, runner.InitAndPrepare());
+}
+
+}  // namespace
+}  // namespace testing
+}  // namespace tflite
+
+TEST(ReduceTest, MeanSpecializedInt16RejectsInt8) {
+  tflite::testing::ExpectReducePrepareFailure<int8_t, int8_t>(
+      tflite::Register_MEAN_INT16());
+}
+
+TEST(ReduceTest, MeanSpecializedInt8RejectsInt16) {
+  tflite::testing::ExpectReducePrepareFailure<int16_t, int16_t>(
+      tflite::Register_MEAN_INT8());
+}
+
+TEST(ReduceTest, MeanSpecializedFloat32RejectsInt16) {
+  tflite::testing::ExpectReducePrepareFailure<int16_t, int16_t>(
+      tflite::Register_MEAN_FLOAT32());
+}
+
+TEST(ReduceTest, MeanSpecializedInt16RejectsMismatchedOutputType) {
+  tflite::testing::ExpectReducePrepareFailure<int16_t, int8_t>(
+      tflite::Register_MEAN_INT16());
+}
+#endif  // defined(XTENSA)
+
 TEST(ReduceTest, Int8MaxNegativeAndDuplicateAxes) {
   int input_shape[] = {3, 2, 3, 2};
   const float input_data[] = {-5.0f, 1.0f, 3.0f, -2.0f, 7.0f,  4.0f,

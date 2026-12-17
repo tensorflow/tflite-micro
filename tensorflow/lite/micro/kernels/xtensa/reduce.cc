@@ -23,9 +23,11 @@ limitations under the License.
 #include "tensorflow/lite/micro/kernels/internal/tensor_ctypes.h"
 #include "tensorflow/lite/micro/kernels/internal/types.h"
 #include "tensorflow/lite/micro/kernels/kernel_util.h"
+#include "tensorflow/lite/micro/kernels/reduce.h"
 #include "tensorflow/lite/micro/kernels/xtensa/xtensa.h"
 #include "tensorflow/lite/micro/kernels/xtensa/xtensa_reduce.h"
 #include "tensorflow/lite/micro/micro_common.h"
+#include "tensorflow/lite/micro/micro_context.h"
 #include "tensorflow/lite/micro/micro_utils.h"
 
 namespace tflite {
@@ -34,14 +36,16 @@ namespace {
 
 void* XtensaInitReduce(TfLiteContext* context, const char* buffer,
                        size_t length) {
-  void* data =
-      context->AllocatePersistentBuffer(context, sizeof(XtensaReduceOpData));
-
 #if defined(VISION_P6)
   if (InitXtensaContext() != 0) {
     return nullptr;
   }
 #endif
+  void* data =
+      context->AllocatePersistentBuffer(context, sizeof(XtensaReduceOpData));
+  if (data == nullptr) {
+    return nullptr;
+  }
   return new (data) XtensaReduceOpData();
 }
 
@@ -66,6 +70,7 @@ TfLiteStatus XtensaPrepareMin(TfLiteContext* context, TfLiteNode* node) {
 }
 
 TfLiteStatus XtensaPrepareMean(TfLiteContext* context, TfLiteNode* node) {
+  TF_LITE_ENSURE(context, node->user_data != nullptr);
   OpDataReduce* op_data =
       &(static_cast<XtensaReduceOpData*>(node->user_data)->reference_op_data);
   TF_LITE_ENSURE_OK(context, PrepareMeanOrSumHelper(context, node, op_data));
@@ -73,6 +78,38 @@ TfLiteStatus XtensaPrepareMean(TfLiteContext* context, TfLiteNode* node) {
   TF_LITE_ENSURE_OK(context, ReducePrepareMeanHifi(context, node));
 #endif
   return kTfLiteOk;
+}
+
+template <TfLiteType kType>
+TfLiteStatus XtensaPrepareMeanTyped(TfLiteContext* context, TfLiteNode* node) {
+  TF_LITE_ENSURE(context, node->user_data != nullptr);
+  TF_LITE_ENSURE_EQ(context, NumInputs(node), 2);
+  TF_LITE_ENSURE_EQ(context, NumOutputs(node), 1);
+
+  MicroContext* micro_context = GetMicroContext(context);
+  TfLiteTensor* input =
+      micro_context->AllocateTempInputTensor(node, kReduceInputTensor);
+  TF_LITE_ENSURE(context, input != nullptr);
+  TfLiteTensor* output =
+      micro_context->AllocateTempOutputTensor(node, kReduceOutputTensor);
+  if (output == nullptr) {
+    micro_context->DeallocateTempTfLiteTensor(input);
+    return kTfLiteError;
+  }
+  const TfLiteType input_type = input->type;
+  const TfLiteType output_type = output->type;
+  micro_context->DeallocateTempTfLiteTensor(input);
+  micro_context->DeallocateTempTfLiteTensor(output);
+
+  TF_LITE_ENSURE_TYPES_EQ(context, input_type, kType);
+  TF_LITE_ENSURE_TYPES_EQ(context, output_type, kType);
+
+  if constexpr (kType == kTfLiteFloat32) {
+    OpDataReduce* op_data =
+        &(static_cast<XtensaReduceOpData*>(node->user_data)->reference_op_data);
+    return PrepareMeanOrSumHelper(context, node, op_data);
+  }
+  return XtensaPrepareMean(context, node);
 }
 
 TfLiteStatus XtensaPrepareSum(TfLiteContext* context, TfLiteNode* node) {
@@ -98,6 +135,40 @@ TfLiteStatus XtensaEvalMean(TfLiteContext* context, TfLiteNode* node) {
   }
 #endif
   return EvalMeanHelper(context, node, op_data);
+}
+
+TfLiteStatus XtensaEvalMeanFloat32(TfLiteContext* context, TfLiteNode* node) {
+  TFLITE_DCHECK(node->user_data != nullptr);
+  const XtensaReduceOpData* op_data_xtensa =
+      static_cast<const XtensaReduceOpData*>(node->user_data);
+  return MeanEvalReference<float>(context, node,
+                                  op_data_xtensa->reference_op_data);
+}
+
+TfLiteStatus XtensaEvalMeanInt8(TfLiteContext* context, TfLiteNode* node) {
+  TFLITE_DCHECK(node->user_data != nullptr);
+  const XtensaReduceOpData* op_data_xtensa =
+      static_cast<const XtensaReduceOpData*>(node->user_data);
+#if defined(HIFI4) || defined(HIFI5) || defined(HIFI_IQ)
+  if (op_data_xtensa->is_hifi_supported) {
+    return ReduceEvalMeanInt8Hifi(context, node, *op_data_xtensa);
+  }
+#endif
+  return MeanEvalReference<int8_t>(context, node,
+                                   op_data_xtensa->reference_op_data);
+}
+
+TfLiteStatus XtensaEvalMeanInt16(TfLiteContext* context, TfLiteNode* node) {
+  TFLITE_DCHECK(node->user_data != nullptr);
+  const XtensaReduceOpData* op_data_xtensa =
+      static_cast<const XtensaReduceOpData*>(node->user_data);
+#if defined(HIFI4) || defined(HIFI5) || defined(HIFI_IQ)
+  if (op_data_xtensa->is_hifi_supported) {
+    return ReduceEvalMeanInt16Hifi(context, node, *op_data_xtensa);
+  }
+#endif
+  return MeanEvalReference<int16_t>(context, node,
+                                    op_data_xtensa->reference_op_data);
 }
 
 TfLiteStatus XtensaEvalMax(TfLiteContext* context, TfLiteNode* node) {
@@ -155,6 +226,24 @@ TfLiteStatus XtensaEvalAll(TfLiteContext* context, TfLiteNode* node) {
 TFLMRegistration Register_MEAN() {
   return tflite::micro::RegisterOp(XtensaInitReduce, XtensaPrepareMean,
                                    XtensaEvalMean);
+}
+
+TFLMRegistration Register_MEAN_FLOAT32() {
+  return tflite::micro::RegisterOp(XtensaInitReduce,
+                                   XtensaPrepareMeanTyped<kTfLiteFloat32>,
+                                   XtensaEvalMeanFloat32);
+}
+
+TFLMRegistration Register_MEAN_INT8() {
+  return tflite::micro::RegisterOp(XtensaInitReduce,
+                                   XtensaPrepareMeanTyped<kTfLiteInt8>,
+                                   XtensaEvalMeanInt8);
+}
+
+TFLMRegistration Register_MEAN_INT16() {
+  return tflite::micro::RegisterOp(XtensaInitReduce,
+                                   XtensaPrepareMeanTyped<kTfLiteInt16>,
+                                   XtensaEvalMeanInt16);
 }
 
 TFLMRegistration Register_REDUCE_MAX() {
