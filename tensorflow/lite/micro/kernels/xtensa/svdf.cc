@@ -35,18 +35,19 @@ namespace {
 
 #if defined(HIFI3) || defined(HIFI4) || defined(HIFI5)
 
-TfLiteStatus EvalIntegerSvdfHifi(TfLiteContext* context, TfLiteNode* node,
-                                 const TfLiteEvalTensor* input_tensor,
-                                 const TfLiteEvalTensor* weights_feature_tensor,
-                                 const TfLiteEvalTensor* weights_time_tensor,
-                                 const TfLiteEvalTensor* bias_tensor,
-                                 const TfLiteSVDFParams* params,
-                                 TfLiteEvalTensor* activation_state_tensor,
-                                 TfLiteEvalTensor* output_tensor,
-                                 const OpDataSvdf& data) {
+TfLiteStatus EvalIntegerSvdfHifiStep(
+    TfLiteContext* context, TfLiteNode* node,
+    const TfLiteEvalTensor* input_tensor,
+    const TfLiteEvalTensor* weights_feature_tensor,
+    const TfLiteEvalTensor* weights_time_tensor,
+    const TfLiteEvalTensor* bias_tensor, const TfLiteSVDFParams* params,
+    TfLiteEvalTensor* activation_state_tensor, TfLiteEvalTensor* output_tensor,
+    const OpDataSvdf& data, int t) {
   const int n_rank = params->rank;
+  const int input_rank = input_tensor->dims->size;
   const int n_batch = input_tensor->dims->data[0];
-  const int n_input = input_tensor->dims->data[1];
+  const int n_time = (input_rank == 3) ? input_tensor->dims->data[1] : 1;
+  const int n_input = input_tensor->dims->data[input_rank - 1];
   const int n_filter = weights_feature_tensor->dims->data[0];
   const int n_unit = n_filter / n_rank;
   const int n_memory = weights_time_tensor->dims->data[1];
@@ -74,13 +75,15 @@ TfLiteStatus EvalIntegerSvdfHifi(TfLiteContext* context, TfLiteNode* node,
   int16_t* result_in_batch = state_ptr + (n_memory - 1);
 
   for (int b = 0; b < n_batch; b++) {
-    TF_LITE_ENSURE_EQ(context,
-                      xa_nn_matXvec_out_stride_sym8sxasym8s_16(
-                          &result_in_batch[b * n_filter * n_memory],
-                          weight_feature, &input[b * n_input], NULL, n_filter,
-                          n_input, n_input, n_memory, -data.input_zero_point,
-                          (data.effective_scale_1_a), data.effective_scale_1_b),
-                      0);
+    TF_LITE_ENSURE_EQ(
+        context,
+        xa_nn_matXvec_out_stride_sym8sxasym8s_16(
+            &result_in_batch[static_cast<size_t>(b) * n_filter * n_memory],
+            weight_feature,
+            &input[(static_cast<size_t>(b) * n_time + t) * n_input], NULL,
+            n_filter, n_input, n_input, n_memory, -data.input_zero_point,
+            (data.effective_scale_1_a), data.effective_scale_1_b),
+        0);
   }
 
   // Time weights dot product + activation
@@ -93,8 +96,8 @@ TfLiteStatus EvalIntegerSvdfHifi(TfLiteContext* context, TfLiteNode* node,
     // TODO(#1751): account for optional bias tensor
     const int32_t* bias_ptr =
         tflite::micro::GetTensorData<int32_t>(bias_tensor);
-    int8_t* output_ptr =
-        tflite::micro::GetTensorData<int8_t>(output_tensor) + b * n_unit;
+    int8_t* output_ptr = tflite::micro::GetTensorData<int8_t>(output_tensor) +
+                         (static_cast<size_t>(b) * n_time + t) * n_unit;
 
     // TODO(#1751): account for optional bias tensor
     TF_LITE_ENSURE_EQ(
@@ -104,6 +107,27 @@ TfLiteStatus EvalIntegerSvdfHifi(TfLiteContext* context, TfLiteNode* node,
             (data.effective_scale_2_a), data.effective_scale_2_b,
             data.output_zero_point, n_unit),
         0);
+  }
+  return kTfLiteOk;
+}
+
+TfLiteStatus EvalIntegerSvdfHifi(TfLiteContext* context, TfLiteNode* node,
+                                 const TfLiteEvalTensor* input_tensor,
+                                 const TfLiteEvalTensor* weights_feature_tensor,
+                                 const TfLiteEvalTensor* weights_time_tensor,
+                                 const TfLiteEvalTensor* bias_tensor,
+                                 const TfLiteSVDFParams* params,
+                                 TfLiteEvalTensor* activation_state_tensor,
+                                 TfLiteEvalTensor* output_tensor,
+                                 const OpDataSvdf& data) {
+  const int n_time =
+      (input_tensor->dims->size == 3) ? input_tensor->dims->data[1] : 1;
+  for (int t = 0; t < n_time; ++t) {
+    TF_LITE_ENSURE_OK(context,
+                      EvalIntegerSvdfHifiStep(
+                          context, node, input_tensor, weights_feature_tensor,
+                          weights_time_tensor, bias_tensor, params,
+                          activation_state_tensor, output_tensor, data, t));
   }
   return kTfLiteOk;
 }
@@ -120,7 +144,8 @@ TfLiteStatus PrepareInt8(TfLiteContext* context, TfLiteNode* node) {
   const auto* params = static_cast<const TfLiteSVDFParams*>(node->builtin_data);
 
   // Validate Tensor Inputs (dtype depends on quantization):
-  // [0] = Input, {2, batch_size, input_size}
+  // [0] = Input, {2, batch_size, input_size} or
+  //              {3, batch_size, time_steps, input_size}
   // [1] = Weights Feature, {2, num_filters, input_size}
   // [2] = Weights Time, {2, num_filters, memory_size}
   // [3] = Bias (optional), {1, num_units}
@@ -138,10 +163,17 @@ TfLiteStatus PrepareInt8(TfLiteContext* context, TfLiteNode* node) {
   TfLiteTensor* activation_state = micro_context->AllocateTempInputTensor(
       node, kSvdfInputActivationStateTensor);
 
+  // Validate Input Tensor:
+  TF_LITE_ENSURE(context, input->type == kTfLiteInt8);
+  const int input_rank = NumDimensions(input);
+  TF_LITE_ENSURE(context, input_rank == 2 || input_rank == 3);
+
   // Define input constants based on input tensor definition above:
   const int rank = params->rank;
-  const int input_size = input->dims->data[1];
   const int batch_size = input->dims->data[0];
+  const int time_steps = (input_rank == 3) ? input->dims->data[1] : 1;
+  const int input_size = input->dims->data[input_rank - 1];
+  TF_LITE_ENSURE(context, time_steps >= 1);
 
 #if defined(HIFIMINI)
   // Ensure the input size is a multiple of two.  This is necessary since
@@ -156,18 +188,18 @@ TfLiteStatus PrepareInt8(TfLiteContext* context, TfLiteNode* node) {
   const int num_units = num_filters / rank;
   const int memory_size = weights_time->dims->data[1];
 
-  // Validate Input Tensor:
-  TF_LITE_ENSURE(context, input->type == kTfLiteInt8);
-  TF_LITE_ENSURE_EQ(context, NumDimensions(input), 2);
-
   // Validate Tensor Output:
-  // [0] = float/int8_t, {2, batch_size, num_units}
+  // [0] = float/int8_t, {2, batch_size, num_units} or
+  //                     {3, batch_size, time_steps, num_units}
   TF_LITE_ENSURE_EQ(context, node->outputs->size, 1);
   TfLiteTensor* output =
       micro_context->AllocateTempOutputTensor(node, kSvdfOutputTensor);
-  TF_LITE_ENSURE_EQ(context, NumDimensions(output), 2);
+  TF_LITE_ENSURE_EQ(context, NumDimensions(output), input_rank);
   TF_LITE_ENSURE_EQ(context, output->dims->data[0], batch_size);
-  TF_LITE_ENSURE_EQ(context, output->dims->data[1], num_units);
+  if (input_rank == 3) {
+    TF_LITE_ENSURE_EQ(context, output->dims->data[1], time_steps);
+  }
+  TF_LITE_ENSURE_EQ(context, output->dims->data[input_rank - 1], num_units);
 
   // Validate Weights Feature Input Tensor:
   TF_LITE_ENSURE_EQ(context, NumDimensions(weights_feature), 2);

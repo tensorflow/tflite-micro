@@ -15,6 +15,8 @@ limitations under the License.
 
 #include <math.h>
 
+#include <cstddef>
+
 #include "tensorflow/lite/micro/builtin_op_data.h"
 #include "tensorflow/lite/micro/compatibility.h"
 #include "tensorflow/lite/micro/kernels/activation_utils.h"
@@ -48,18 +50,20 @@ const int kSvdfInputActivationStateTensor =
 const int kSvdfOutputTensor = 0;
 
 template <typename T>
-void EvalIntegerSvdfReference(TfLiteContext* context, TfLiteNode* node,
-                              const TfLiteEvalTensor* input_tensor,
-                              const TfLiteEvalTensor* weights_feature_tensor,
-                              const TfLiteEvalTensor* weights_time_tensor,
-                              const TfLiteEvalTensor* bias_tensor,
-                              const TfLiteSVDFParams* params,
-                              TfLiteEvalTensor* activation_state_tensor,
-                              TfLiteEvalTensor* output_tensor,
-                              const OpDataSvdf& data) {
+static void EvalIntegerSvdfStep(TfLiteContext* context, TfLiteNode* node,
+                                const TfLiteEvalTensor* input_tensor,
+                                const TfLiteEvalTensor* weights_feature_tensor,
+                                const TfLiteEvalTensor* weights_time_tensor,
+                                const TfLiteEvalTensor* bias_tensor,
+                                const TfLiteSVDFParams* params,
+                                TfLiteEvalTensor* activation_state_tensor,
+                                TfLiteEvalTensor* output_tensor,
+                                const OpDataSvdf& data, int t) {
   const int n_rank = params->rank;
+  const int input_rank = input_tensor->dims->size;
   const int n_batch = input_tensor->dims->data[0];
-  const int n_input = input_tensor->dims->data[1];
+  const int n_time = (input_rank == 3) ? input_tensor->dims->data[1] : 1;
+  const int n_input = input_tensor->dims->data[input_rank - 1];
   const int n_filter = weights_feature_tensor->dims->data[0];
   const int n_unit = n_filter / n_rank;
   const int n_memory = weights_time_tensor->dims->data[1];
@@ -99,7 +103,8 @@ void EvalIntegerSvdfReference(TfLiteContext* context, TfLiteNode* node,
       const int8_t* matrix_ptr = weight_feature;
       for (int r = 0; r < n_filter; r++) {
         int32_t dot_prod = 0;
-        const int8_t* vector_in_batch = input + b * n_input;
+        const int8_t* vector_in_batch =
+            input + (static_cast<size_t>(b) * n_time + t) * n_input;
         for (int c = 0; c < n_input; c++) {
           dot_prod +=
               *matrix_ptr++ * (*vector_in_batch++ - data.input_zero_point);
@@ -177,15 +182,39 @@ void EvalIntegerSvdfReference(TfLiteContext* context, TfLiteNode* node,
     // Rescale.
     const int32_t output_max = std::numeric_limits<int8_t>::max();
     const int32_t output_min = std::numeric_limits<int8_t>::min();
-    for (int i = 0; i < n_batch * n_unit; ++i) {
-      int32_t x1 = scratch_output_tensor[i];
-      int32_t x2 = MultiplyByQuantizedMultiplier(x1, data.effective_scale_2_a,
-                                                 data.effective_scale_2_b);
-      int32_t x3 = x2 + data.output_zero_point;
-      int32_t x4 = std::clamp(x3, output_min, output_max);
-      tflite::micro::GetTensorData<int8_t>(output_tensor)[i] =
-          static_cast<int8_t>(x4);
+    int8_t* output_data = tflite::micro::GetTensorData<int8_t>(output_tensor);
+    for (int b = 0; b < n_batch; ++b) {
+      const int32_t* scratch_out_batch =
+          scratch_output_tensor + static_cast<size_t>(b) * n_unit;
+      int8_t* output_batch =
+          output_data + (static_cast<size_t>(b) * n_time + t) * n_unit;
+      for (int u = 0; u < n_unit; ++u) {
+        int32_t x1 = scratch_out_batch[u];
+        int32_t x2 = MultiplyByQuantizedMultiplier(x1, data.effective_scale_2_a,
+                                                   data.effective_scale_2_b);
+        int32_t x3 = x2 + data.output_zero_point;
+        int32_t x4 = std::clamp(x3, output_min, output_max);
+        output_batch[u] = static_cast<int8_t>(x4);
+      }
     }
+  }
+}
+
+template <typename T>
+static void EvalIntegerSvdfReference(
+    TfLiteContext* context, TfLiteNode* node,
+    const TfLiteEvalTensor* input_tensor,
+    const TfLiteEvalTensor* weights_feature_tensor,
+    const TfLiteEvalTensor* weights_time_tensor,
+    const TfLiteEvalTensor* bias_tensor, const TfLiteSVDFParams* params,
+    TfLiteEvalTensor* activation_state_tensor, TfLiteEvalTensor* output_tensor,
+    const OpDataSvdf& data) {
+  const int n_time =
+      (input_tensor->dims->size == 3) ? input_tensor->dims->data[1] : 1;
+  for (int t = 0; t < n_time; ++t) {
+    EvalIntegerSvdfStep<T>(context, node, input_tensor, weights_feature_tensor,
+                           weights_time_tensor, bias_tensor, params,
+                           activation_state_tensor, output_tensor, data, t);
   }
 }
 
@@ -225,9 +254,9 @@ void EvalInt8SvdfReference(TfLiteContext* context, TfLiteNode* node,
 
 static inline void ApplyTimeWeightsBiasAndActivation(
     int batch_size, int memory_size, int num_filters, int num_units, int rank,
-    const float* const weights_time_ptr, const float* const bias_ptr,
-    TfLiteFusedActivation activation, float* const state_ptr,
-    float* const scratch_ptr, float* const output_ptr) {
+    size_t output_batch_stride, const float* const weights_time_ptr,
+    const float* const bias_ptr, TfLiteFusedActivation activation,
+    float* const state_ptr, float* const scratch_ptr, float* const output_ptr) {
   // Compute matmul(activation_state, weights_time).
   for (int b = 0; b < batch_size; ++b) {
     // Perform batched vector dot product:
@@ -247,22 +276,27 @@ static inline void ApplyTimeWeightsBiasAndActivation(
   if (bias_ptr) {
     // VectorBatchVectorAssign
     for (int i = 0; i < batch_size; ++i) {
-      float* output_data = output_ptr + i * num_units;
+      float* output_data =
+          output_ptr + static_cast<size_t>(i) * output_batch_stride;
       const float* bias_data = bias_ptr;
       for (int j = 0; j < num_units; ++j) {
         *output_data++ = *bias_data++;
       }
     }
   } else {
-    float* output_data = output_ptr;
-    for (int i = 0; i < batch_size * num_units; ++i) {
-      *output_data++ = 0.0f;
+    for (int i = 0; i < batch_size; ++i) {
+      float* output_data =
+          output_ptr + static_cast<size_t>(i) * output_batch_stride;
+      for (int j = 0; j < num_units; ++j) {
+        *output_data++ = 0.0f;
+      }
     }
   }
 
   // Reduction sum.
   for (int b = 0; b < batch_size; ++b) {
-    float* output_ptr_batch = output_ptr + b * num_units;
+    float* output_ptr_batch =
+        output_ptr + static_cast<size_t>(b) * output_batch_stride;
     float* scratch_ptr_batch = scratch_ptr + b * num_filters;
 
     // Reduction sum vector
@@ -275,7 +309,8 @@ static inline void ApplyTimeWeightsBiasAndActivation(
 
   // Apply activation.
   for (int b = 0; b < batch_size; ++b) {
-    float* output_ptr_batch = output_ptr + b * num_units;
+    float* output_ptr_batch =
+        output_ptr + static_cast<size_t>(b) * output_batch_stride;
     for (int i = 0; i < num_units; ++i) {
       *output_ptr_batch =
           tflite::ops::micro::ActivationValFloat(activation, *output_ptr_batch);
@@ -284,15 +319,17 @@ static inline void ApplyTimeWeightsBiasAndActivation(
   }
 }
 
-void EvalFloatSvdfReference(
+static void EvalFloatSvdfStep(
     TfLiteContext* context, TfLiteNode* node, const TfLiteEvalTensor* input,
     const TfLiteEvalTensor* weights_feature,
     const TfLiteEvalTensor* weights_time, const TfLiteEvalTensor* bias,
     const TfLiteSVDFParams* params, int scratch_tensor_index,
-    TfLiteEvalTensor* activation_state, TfLiteEvalTensor* output) {
+    TfLiteEvalTensor* activation_state, TfLiteEvalTensor* output, int t) {
   const int rank = params->rank;
+  const int input_rank = input->dims->size;
   const int batch_size = input->dims->data[0];
-  const int input_size = input->dims->data[1];
+  const int time_steps = (input_rank == 3) ? input->dims->data[1] : 1;
+  const int input_size = input->dims->data[input_rank - 1];
   const int num_filters = weights_feature->dims->data[0];
   const int num_units = num_filters / rank;
   const int memory_size = weights_time->dims->data[1];
@@ -342,7 +379,8 @@ void EvalFloatSvdfReference(
       const float* matrix_ptr = matrix;
       for (int j = 0; j < num_filters; ++j) {
         float dot_prod = 0.0f;
-        const float* vector_in_batch = vector + i * input_size;
+        const float* vector_in_batch =
+            vector + (static_cast<size_t>(i) * time_steps + t) * input_size;
         for (int k = 0; k < input_size; ++k) {
           dot_prod += *matrix_ptr++ * *vector_in_batch++;
         }
@@ -353,8 +391,24 @@ void EvalFloatSvdfReference(
   }
 
   ApplyTimeWeightsBiasAndActivation(
-      batch_size, memory_size, num_filters, num_units, rank, weights_time_ptr,
-      bias_ptr, params->activation, state_ptr, scratch_ptr, output_ptr);
+      batch_size, memory_size, num_filters, num_units, rank,
+      static_cast<size_t>(time_steps) * num_units, weights_time_ptr, bias_ptr,
+      params->activation, state_ptr, scratch_ptr,
+      output_ptr + static_cast<size_t>(t) * num_units);
+}
+
+void EvalFloatSvdfReference(
+    TfLiteContext* context, TfLiteNode* node, const TfLiteEvalTensor* input,
+    const TfLiteEvalTensor* weights_feature,
+    const TfLiteEvalTensor* weights_time, const TfLiteEvalTensor* bias,
+    const TfLiteSVDFParams* params, int scratch_tensor_index,
+    TfLiteEvalTensor* activation_state, TfLiteEvalTensor* output) {
+  const int time_steps = (input->dims->size == 3) ? input->dims->data[1] : 1;
+  for (int t = 0; t < time_steps; ++t) {
+    EvalFloatSvdfStep(context, node, input, weights_feature, weights_time, bias,
+                      params, scratch_tensor_index, activation_state, output,
+                      t);
+  }
 }
 
 TfLiteStatus PrepareSvdf(TfLiteContext* context, TfLiteNode* node) {
@@ -365,7 +419,8 @@ TfLiteStatus PrepareSvdf(TfLiteContext* context, TfLiteNode* node) {
   MicroContext* micro_context = GetMicroContext(context);
 
   // Validate Tensor Inputs (dtype depends on quantization):
-  // [0] = Input, {2, batch_size, input_size}
+  // [0] = Input, {2, batch_size, input_size} or
+  //              {3, batch_size, time_steps, input_size}
   // [1] = Weights Feature, {2, num_filters, input_size}
   // [2] = Weights Time, {2, num_filters, memory_size}
   // [3] = Bias (optional), {1, num_units}
@@ -386,29 +441,36 @@ TfLiteStatus PrepareSvdf(TfLiteContext* context, TfLiteNode* node) {
       node, kSvdfInputActivationStateTensor);
   TF_LITE_ENSURE(context, activation_state != nullptr);
 
+  // Validate Input Tensor:
+  TF_LITE_ENSURE(context,
+                 input->type == kTfLiteFloat32 || input->type == kTfLiteInt8);
+  const int input_rank = NumDimensions(input);
+  TF_LITE_ENSURE(context, input_rank == 2 || input_rank == 3);
+
   // Define input constants based on input tensor definition above:
   const int rank = params->rank;
-  const int input_size = input->dims->data[1];
   const int batch_size = input->dims->data[0];
+  const int time_steps = (input_rank == 3) ? input->dims->data[1] : 1;
+  const int input_size = input->dims->data[input_rank - 1];
+  TF_LITE_ENSURE(context, time_steps >= 1);
   const int num_filters = weights_feature->dims->data[0];
   TF_LITE_ENSURE_EQ(context, num_filters % rank, 0);
   const int num_units = num_filters / rank;
   const int memory_size = weights_time->dims->data[1];
 
-  // Validate Input Tensor:
-  TF_LITE_ENSURE(context,
-                 input->type == kTfLiteFloat32 || input->type == kTfLiteInt8);
-  TF_LITE_ENSURE_EQ(context, NumDimensions(input), 2);
-
   // Validate Tensor Output:
-  // [0] = float/int8_t, {2, batch_size, num_units}
+  // [0] = float/int8_t, {2, batch_size, num_units} or
+  //                     {3, batch_size, time_steps, num_units}
   TF_LITE_ENSURE_EQ(context, node->outputs->size, 1);
   TfLiteTensor* output =
       micro_context->AllocateTempOutputTensor(node, kSvdfOutputTensor);
   TF_LITE_ENSURE(context, output != nullptr);
-  TF_LITE_ENSURE_EQ(context, NumDimensions(output), 2);
+  TF_LITE_ENSURE_EQ(context, NumDimensions(output), input_rank);
   TF_LITE_ENSURE_EQ(context, output->dims->data[0], batch_size);
-  TF_LITE_ENSURE_EQ(context, output->dims->data[1], num_units);
+  if (input_rank == 3) {
+    TF_LITE_ENSURE_EQ(context, output->dims->data[1], time_steps);
+  }
+  TF_LITE_ENSURE_EQ(context, output->dims->data[input_rank - 1], num_units);
 
   // Validate Weights Feature Input Tensor:
   TF_LITE_ENSURE_EQ(context, NumDimensions(weights_feature), 2);
