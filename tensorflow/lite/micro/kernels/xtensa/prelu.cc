@@ -122,18 +122,26 @@ TfLiteStatus PreluPrepare(TfLiteContext* context, TfLiteNode* node) {
   micro_context->DeallocateTempTfLiteTensor(alpha);
   micro_context->DeallocateTempTfLiteTensor(output);
 
-  if (output_type != kTfLiteInt8) {
+  if (output_type != kTfLiteInt8 && output_type != kTfLiteInt16) {
     return kTfLiteOk;
   }
 
   const int flat_size = output_shape.FlatSize();
   const PreluParams& params = data->reference_op_data;
-  if (flat_size <= 0 || params.input_offset < -127 ||
-      params.input_offset > 128 || params.alpha_offset < -127 ||
-      params.alpha_offset > 128 || params.output_offset < -128 ||
-      params.output_offset > 127 || params.output_shift_1 < -31 ||
+  if (flat_size <= 0 || params.alpha_offset < -127 ||
+      params.alpha_offset > 128 || params.output_shift_1 < -31 ||
       params.output_shift_1 > 31 || params.output_shift_2 < -31 ||
-      params.output_shift_2 > 31) {
+      params.output_shift_2 > 31 || params.output_multiplier_1 < 0 ||
+      params.output_multiplier_2 < 0) {
+    return kTfLiteOk;
+  }
+  if (output_type == kTfLiteInt8 &&
+      (params.input_offset < -127 || params.input_offset > 128 ||
+       params.output_offset < -128 || params.output_offset > 127)) {
+    return kTfLiteOk;
+  }
+  if (output_type == kTfLiteInt16 &&
+      (params.input_offset != 0 || params.output_offset != 0)) {
     return kTfLiteOk;
   }
 
@@ -230,6 +238,38 @@ TfLiteStatus PreluEval(TfLiteContext* context, TfLiteNode* node) {
       return kTfLiteOk;
     }
     case kTfLiteInt16: {
+#if defined(HIFI4) || defined(HIFI5) || defined(HIFI_IQ)
+      if (xtensa_data.use_nnlib) {
+        const int8_t* alpha_data = tflite::micro::GetTensorData<int8_t>(alpha);
+        if (xtensa_data.requires_alpha_broadcast) {
+          int8_t* alpha_broadcasted =
+              static_cast<int8_t*>(context->GetScratchBuffer(
+                  context, xtensa_data.scratch_tensor_index));
+          if (alpha_broadcasted == nullptr) {
+            return kTfLiteError;
+          }
+          int err = xa_nn_broadcast_8_8(
+              alpha_broadcasted, xtensa_data.output_dims, alpha_data,
+              xtensa_data.alpha_dims, xtensa_data.broadcast_dims);
+          if (err != 0) {
+            return kTfLiteError;
+          }
+          alpha_data = alpha_broadcasted;
+        }
+
+        int err = xa_nn_vec_prelu_sym16s_sym16s(
+            tflite::micro::GetTensorData<int16_t>(output),
+            tflite::micro::GetTensorData<int16_t>(input), alpha_data,
+            params.input_offset, params.alpha_offset,
+            params.output_multiplier_2, params.output_shift_2,
+            params.output_multiplier_1, params.output_shift_1,
+            params.output_offset, xtensa_data.output_flat_size);
+        if (err != 0) {
+          return kTfLiteError;
+        }
+        return kTfLiteOk;
+      }
+#endif  // defined(HIFI4) || defined(HIFI5) || defined(HIFI_IQ)
       PreluEvalReference<int16_t>(params, input, alpha, output);
       return kTfLiteOk;
     }

@@ -64,6 +64,8 @@ http_archive(
 http_archive(
     name = "nnlib_hifi4",
     build_file = "//tensorflow/lite/micro/tools/toolchains/xtensa:nnlib_hifi4.BUILD",
+    patch_args = ["-p1"],
+    patches = ["//tensorflow/lite/micro/tools/toolchains/xtensa:xa_nnlib_hifi4.patch"],
     sha256 = "8b490e8a2f0e28e36dc5f244b4a256b5bcba393c629bf73d3e6e50817fe719af",
     strip_prefix = "xa_nnlib_hifi4",
     urls = ["https://github.com/foss-xtensa/nnlib-hifi4/raw/master/archive/xa_nnlib_hifi4_09_03_2026.zip"],
@@ -72,6 +74,8 @@ http_archive(
 http_archive(
     name = "nnlib_hifi5",
     build_file = "//tensorflow/lite/micro/tools/toolchains/xtensa:nnlib_hifi5.BUILD",
+    patch_args = ["-p1"],
+    patches = ["//tensorflow/lite/micro/tools/toolchains/xtensa:xa_nnlib_hifi5.patch"],
     sha256 = "b96d396577813163b0271bd611aa674d5a834666986e2ace59d244d8c97544ee",
     strip_prefix = "xa_nnlib_hifi5",
     urls = ["https://github.com/foss-xtensa/nnlib-hifi5/raw/master/archive/xa_nnlib_hifi5_09_03_2026.zip"],

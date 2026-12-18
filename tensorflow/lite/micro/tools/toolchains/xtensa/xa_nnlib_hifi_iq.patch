@@ -1,0 +1,104 @@
+diff --git a/algo/kernels/activations/hifi_iq/xa_nn_activations_sym16_sym16.c b/algo/kernels/activations/hifi_iq/xa_nn_activations_sym16_sym16.c
+index 2934944..44bfcc3 100644
+--- a/algo/kernels/activations/hifi_iq/xa_nn_activations_sym16_sym16.c
++++ b/algo/kernels/activations/hifi_iq/xa_nn_activations_sym16_sym16.c
+@@ -461,3 +461,76 @@ WORD32 xa_nn_vec_tanh_sym16s_sym16s(WORD16 * __restrict__ p_out,
+   return 0;
+ }
+ #endif
++
++
++
++WORD32 xa_nn_vec_prelu_sym16s_sym16s( WORD16 * __restrict__ p_out,
++                    const   WORD16 * __restrict__ p_vec,
++                    const   WORD8 * __restrict__ p_vec_alpha,
++                            WORD32 inp_zero_bias,
++                            WORD32 alpha_zero_bias,
++                            WORD32 alpha_multiplier,
++                            WORD32 alpha_shift,
++                            WORD32 out_multiplier,
++                            WORD32 out_shift,
++                            WORD32 out_zero_bias,
++                            WORD32 vec_length)
++{
++  int i;
++  /* NULL pointer checks */
++  XA_NNLIB_ARG_CHK_PTR(p_out, -1);
++  XA_NNLIB_ARG_CHK_PTR(p_vec, -1);
++  XA_NNLIB_ARG_CHK_PTR(p_vec_alpha, -1);
++
++  /* Pointer alignment checks */
++  XA_NNLIB_ARG_CHK_ALIGN(p_out, sizeof(WORD16), -1);
++  XA_NNLIB_ARG_CHK_ALIGN(p_vec, sizeof(WORD16), -1);
++
++  /* Basic Parameter checks */
++  XA_NNLIB_ARG_CHK_COND((vec_length <= 0), -1);
++  XA_NNLIB_ARG_CHK_COND((inp_zero_bias != 0), -1);
++  XA_NNLIB_ARG_CHK_COND(((alpha_zero_bias < -127) || (alpha_zero_bias > 128)), -1);
++  XA_NNLIB_ARG_CHK_COND(((out_shift < -31) || (out_shift > 31)), -1);
++  XA_NNLIB_ARG_CHK_COND(((alpha_shift < -31) || (alpha_shift > 31)), -1);
++  XA_NNLIB_ARG_CHK_COND((alpha_multiplier < 0), -1);
++  XA_NNLIB_ARG_CHK_COND((out_multiplier < 0), -1);
++  XA_NNLIB_ARG_CHK_COND((out_zero_bias != 0), -1);
++
++  const xb_vecNx16 *pae_vec = (const xb_vecNx16 *)p_vec;
++  const xb_vecNx8 *pae_vec_alpha = (const xb_vecNx8 *)p_vec_alpha;
++  xb_vecNx16 *pae_out = (xb_vecNx16 *)p_out;
++  valign v_in = AE_LANX16_PP(pae_vec);
++  valign v_alpha = AE_LANX8S_PP(pae_vec_alpha);
++  valign v_out = AE_ZALIGN();
++  xb_int32v v_alpha_mult = AE_MOVVA32(alpha_multiplier);
++  xb_int32v v_out_mult = AE_MOVVA32(out_multiplier);
++
++  WORD32 offset;
++  for(i=0; i<vec_length; i+=16)
++  {
++    offset = (vec_length - i);
++    xb_vecNx16 inp0;
++    AE_LAVNX16_XP(inp0, v_in, pae_vec, offset*2);
++
++    xb_vecNx16 alpha0;
++    AE_LAVNX8S_XP(alpha0, v_alpha, pae_vec_alpha, offset);
++    alpha0 = AE_ADDNX16(alpha0,alpha_zero_bias);
++
++    xb_vecNx16 out0;
++    vboolN mask = AE_LTNX16(inp0, 0);
++    xb_vecNx64w dequant_inp0w = AE_MULNX32X16(v_out_mult,v_out_mult, inp0);
++    xb_vecNx16 dequant_inp0 = AE_PACKARSNX64W(dequant_inp0w, 31-out_shift);
++
++    xb_vecN_2x32v mul_in_0, mul_in_1;
++    AE_MUL32VINX16(mul_in_1, mul_in_0, inp0, alpha0);
++
++    xb_vecNx64w alpha_scaled_w = AE_MUL64INX32(mul_in_1, mul_in_0, v_alpha_mult, v_alpha_mult);
++    xb_vecNx16 quant_out0 = AE_PACKARSNX64W(alpha_scaled_w, 31-alpha_shift);
++
++    out0 = AE_MOVNX16T(quant_out0, dequant_inp0, mask);
++
++    AE_SAVNX16_XP(out0, v_out, pae_out, offset*2);
++  }
++  AE_SANX16POS_FP(v_out, pae_out);
++  return 0;
++}
+diff --git a/include/nnlib/xa_nnlib_kernels_api.h b/include/nnlib/xa_nnlib_kernels_api.h
+index f2aeb41..45f4eab 100644
+--- a/include/nnlib/xa_nnlib_kernels_api.h
++++ b/include/nnlib/xa_nnlib_kernels_api.h
+@@ -2316,6 +2316,18 @@ typedef struct _xa_dma_cfg_t
+       WORD32 out_zero_bias,
+       WORD32 vec_length);
+ 
++  WORD32 xa_nn_vec_prelu_sym16s_sym16s( WORD16 * __restrict__ p_out,
++      const   WORD16 * __restrict__ p_vec,
++      const   WORD8 * __restrict__ p_vec_alpha,
++      WORD32 inp_zero_bias,
++      WORD32 alpha_zero_bias,
++      WORD32 alpha_multiplier,
++      WORD32 alpha_shift,
++      WORD32 out_multiplier,
++      WORD32 out_shift,
++      WORD32 out_zero_bias,
++      WORD32 vec_length);
++
+   WORD32 xa_nn_vec_leaky_relu_asym8s_asym8s( WORD8 * __restrict__ p_out,
+       const   WORD8 * __restrict__ p_vec,
+       WORD32 inp_zero_bias,
