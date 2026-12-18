@@ -13,13 +13,20 @@ See the License for the specific language governing permissions and
 limitations under the License.
 ==============================================================================*/
 
+#include "tensorflow/lite/micro/kernels/internal/reference/fully_connected.h"
+
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 #include "tensorflow/lite/micro/builtin_op_data.h"
+#include "tensorflow/lite/micro/kernels/internal/types.h"
 #include "tensorflow/lite/micro/kernels/kernel_runner.h"
+#include "tensorflow/lite/micro/kernels/kernel_util.h"
 #include "tensorflow/lite/micro/micro_arena_constants.h"
 #include "tensorflow/lite/micro/micro_common.h"
+#include "tensorflow/lite/micro/micro_log.h"
 #include "tensorflow/lite/micro/micro_utils.h"
 #include "tensorflow/lite/micro/test_helpers.h"
 #include "tensorflow/lite/micro/testing/micro_test_v2.h"
@@ -443,6 +450,250 @@ void TestFullyConnectedQuantizedPerChannel(
                                 golden_quantized, output_data);
 }
 
+// --- Table-driven differential float test ---------------------------------
+//
+// Mirrors the structure introduced for CONV_2D in #3823. One differential test
+// compares the kernel under test (CMSIS-NN in a CMSIS-NN build, reference
+// otherwise) against the portable reference_ops::FullyConnected over a compact
+// table of shapes and params. Inputs, weights and bias are generated
+// procedurally and expected values are computed, not hardcoded.
+
+// Fills `data` with multiples of 0.25 in [-1, 1]. Products and sums of these
+// values are exact in float32, so the result does not depend on the order in
+// which a kernel accumulates them.
+void FillFcTestPattern(float* data, int size, int seed) {
+  for (int i = 0; i < size; ++i) {
+    data[i] = static_cast<float>((i * 7 + seed) % 9 - 4) * 0.25f;
+  }
+}
+
+// Fills `data` with values k / 7 in [-11/7, 11/7]. These are not exactly
+// representable, so the result depends on the accumulation order.
+void FillFcTestPatternInexact(float* data, int size, int seed) {
+  for (int i = 0; i < size; ++i) {
+    data[i] = static_cast<float>((i * 13 + seed) % 23 - 11) / 7.0f;
+  }
+}
+
+// One differential test case. Shapes use TfLite's {rank, d0, d1, ...} form.
+// The weights are a dense [output_depth, accum_depth] matrix and the bias,
+// when present, has shape {1, output_depth}.
+struct FcFloatTestCase {
+  const char* name;
+  int input_shape[6];    // {rank, ...}, last dim is accum_depth
+  int weights_shape[3];  // {2, output_depth, accum_depth}
+  int output_shape[6];   // {rank, ...}, last dim is output_depth
+  TfLiteFusedActivation activation;
+  bool has_bias;
+  bool keep_num_dims;
+  bool inexact_data;
+};
+
+// Scratch buffers are sized for the largest case in kFcFloatCases and shared
+// across every case.
+constexpr int kFcDiffMaxInputElements = 64;     // 2*2*8 keep_num_dims / 2*20
+constexpr int kFcDiffMaxWeightsElements = 160;  // 7*20 large accum
+constexpr int kFcDiffMaxBiasElements = 9;       // remainder out channels
+constexpr int kFcDiffMaxOutputElements = 32;    // 3*8 batch / keep_num_dims
+constexpr int kFcDiffMaxTensors = 4;
+
+// The table exercises batch 1 and >1, keep_num_dims true/false, None/Relu/Relu6
+// activations, with and without a bias, output depths that are not multiples of
+// the CMSIS-NN MVE tiling width (remainders 5, 7, 9), and both exactly and
+// inexactly representable data.
+const FcFloatTestCase kFcFloatCases[] = {
+    // batch 1, no activation, with bias.
+    {"Batch1NoneBias",
+     {2, 1, 16},
+     {2, 8, 16},
+     {2, 1, 8},
+     kTfLiteActNone,
+     true,
+     false,
+     false},
+    // batch 3, Relu, with bias.
+    {"Batch3ReluBias",
+     {2, 3, 12},
+     {2, 8, 12},
+     {2, 3, 8},
+     kTfLiteActRelu,
+     true,
+     false,
+     false},
+    // batch 2, Relu6, with bias; 4 output channels.
+    {"Batch2Relu6Bias",
+     {2, 2, 10},
+     {2, 4, 10},
+     {2, 2, 4},
+     kTfLiteActRelu6,
+     true,
+     false,
+     false},
+    // batch 2, no activation, without a bias; 5 output channels (tiling
+    // remainder). Null bias runs on every port (see SimpleTestNullBias).
+    {"Batch2NoneNoBiasOut5",
+     {2, 2, 8},
+     {2, 5, 8},
+     {2, 2, 5},
+     kTfLiteActNone,
+     false,
+     false,
+     false},
+    // batch 2, 9 output channels (tiling remainder past a full 8-wide block),
+    // inexact data so MVE accumulation order is exercised.
+    {"Batch2Out9Inexact",
+     {2, 2, 5},
+     {2, 9, 5},
+     {2, 2, 9},
+     kTfLiteActNone,
+     true,
+     false,
+     true},
+    // keep_num_dims with a rank-3 input/output; batch = 2 * 2 = 4.
+    {"KeepNumDims3D",
+     {3, 2, 2, 8},
+     {2, 6, 8},
+     {3, 2, 2, 6},
+     kTfLiteActNone,
+     true,
+     true,
+     false},
+    // keep_num_dims with a rank-3 input/output, Relu; 7 output channels
+    // (tiling remainder), batch = 1 * 3 = 3.
+    {"KeepNumDims3DReluOut7",
+     {3, 1, 3, 10},
+     {2, 7, 10},
+     {3, 1, 3, 7},
+     kTfLiteActRelu,
+     true,
+     true,
+     false},
+    // large accumulation depth with inexact data; 7 output channels.
+    {"Batch2LargeAccumInexact",
+     {2, 2, 20},
+     {2, 7, 20},
+     {2, 2, 7},
+     kTfLiteActNone,
+     true,
+     false,
+     true},
+};
+
+// Builds a RuntimeShape from a {rank, d0, d1, ...} array.
+RuntimeShape FcRuntimeShapeFromInts(const int* shape) {
+  RuntimeShape runtime_shape(shape[0]);
+  for (int i = 0; i < shape[0]; ++i) {
+    runtime_shape.SetDim(i, shape[i + 1]);
+  }
+  return runtime_shape;
+}
+
+// Runs one float fully connected layer twice: once through the kernel under
+// test (Register_FULLY_CONNECTED, CMSIS-NN in a CMSIS-NN build) and once
+// through the portable reference_ops::FullyConnected, then checks the two
+// outputs agree. This is a differential test: the expected values are computed,
+// not hardcoded.
+void TestFcFloatDifferential(const FcFloatTestCase& tc, float* input_data,
+                             float* weights_data, float* bias_data,
+                             float* output_data, float* reference_data) {
+  // IntArrayFromInts reinterprets the array as a TfLiteIntArray, so copy the
+  // shapes out of the const table into mutable locals.
+  int input_shape[6];
+  int weights_shape[3];
+  int output_shape[6];
+  memcpy(input_shape, tc.input_shape, sizeof(input_shape));
+  memcpy(weights_shape, tc.weights_shape, sizeof(weights_shape));
+  memcpy(output_shape, tc.output_shape, sizeof(output_shape));
+  const int output_depth = tc.weights_shape[1];
+  int bias_shape[] = {1, output_depth};
+
+  TfLiteIntArray* input_dims = IntArrayFromInts(input_shape);
+  TfLiteIntArray* weights_dims = IntArrayFromInts(weights_shape);
+  TfLiteIntArray* output_dims = IntArrayFromInts(output_shape);
+  const int input_count = ElementCount(*input_dims);
+  const int weights_count = ElementCount(*weights_dims);
+  const int output_count = ElementCount(*output_dims);
+  const int bias_count = output_depth;
+  ASSERT_LE(input_count, kFcDiffMaxInputElements);
+  ASSERT_LE(weights_count, kFcDiffMaxWeightsElements);
+  ASSERT_LE(bias_count, kFcDiffMaxBiasElements);
+  ASSERT_LE(output_count, kFcDiffMaxOutputElements);
+
+  void (*fill)(float*, int, int) =
+      tc.inexact_data ? FillFcTestPatternInexact : FillFcTestPattern;
+  fill(input_data, input_count, 1);
+  fill(weights_data, weights_count, 2);
+  if (tc.has_bias) {
+    fill(bias_data, bias_count, 3);
+  }
+
+  // Run the kernel under test through KernelRunner.
+  TfLiteFullyConnectedParams builtin_data = {
+      tc.activation,
+      kTfLiteFullyConnectedWeightsFormatDefault,
+      tc.keep_num_dims,
+      false,
+      kTfLiteNoType,
+      nullptr,
+      0};
+
+  TfLiteTensor tensors[kFcDiffMaxTensors];
+  int tensors_size = 0;
+  tensors[tensors_size++] = CreateTensor(input_data, input_dims);
+  tensors[tensors_size++] = CreateTensor(weights_data, weights_dims);
+  if (tc.has_bias) {
+    tensors[tensors_size++] =
+        CreateTensor(bias_data, IntArrayFromInts(bias_shape));
+  }
+  tensors[tensors_size++] = CreateTensor(output_data, output_dims);
+  // Mark weights and bias as read-only, matching how a real model presents
+  // them (the CMSIS-NN int8 path keys constant-folding off this).
+  tensors[1].allocation_type = kTfLiteMmapRo;
+  if (tc.has_bias) {
+    tensors[2].allocation_type = kTfLiteMmapRo;
+  }
+
+  int inputs_with_bias[] = {3, 0, 1, 2};
+  int inputs_without_bias[] = {2, 0, 1};
+  int* inputs_array_data = tc.has_bias ? inputs_with_bias : inputs_without_bias;
+  int outputs_array_data[] = {1, tensors_size - 1};
+  micro::KernelRunner runner(Register_FULLY_CONNECTED(), tensors, tensors_size,
+                             IntArrayFromInts(inputs_array_data),
+                             IntArrayFromInts(outputs_array_data),
+                             &builtin_data);
+  ASSERT_EQ(runner.InitAndPrepare(), kTfLiteOk);
+  ASSERT_EQ(runner.Invoke(), kTfLiteOk);
+
+  // Compute the expected output with the portable reference kernel.
+  micro::FullyConnectedParams op_params;
+  micro::CalculateActivationRange(tc.activation,
+                                  &op_params.float_activation_min,
+                                  &op_params.float_activation_max);
+
+  const RuntimeShape input_rt = FcRuntimeShapeFromInts(input_shape);
+  const RuntimeShape weights_rt = FcRuntimeShapeFromInts(weights_shape);
+  const RuntimeShape output_rt = FcRuntimeShapeFromInts(output_shape);
+  // Build the bias shape as a named local and pass it directly. Selecting it
+  // with `tc.has_bias ? bias_rt : RuntimeShape()` would make the ternary a
+  // prvalue and copy-construct a RuntimeShape; that copy is miscompiled by
+  // arm-none-eabi-g++ at -O2 (the copy's dim becomes 0), as seen in #3823.
+  RuntimeShape bias_rt(tc.has_bias ? 1 : 0);
+  if (tc.has_bias) {
+    bias_rt.SetDim(0, bias_count);
+  }
+  micro::reference_ops::FullyConnected(
+      op_params, input_rt, input_data, weights_rt, weights_data, bias_rt,
+      tc.has_bias ? bias_data : nullptr, output_rt, reference_data);
+
+  // Exact patterns must match to 1e-5; inexact patterns may differ by a few
+  // ULP depending on accumulation order, so a small relative term is added.
+  const float rel_tolerance = tc.inexact_data ? 1e-5f : 0.0f;
+  for (int i = 0; i < output_count; ++i) {
+    EXPECT_NEAR(reference_data[i], output_data[i],
+                1e-5f + rel_tolerance * std::fabs(reference_data[i]));
+  }
+}
+
 }  // namespace
 }  // namespace testing
 }  // namespace tflite
@@ -752,5 +1003,25 @@ TEST(FullyConnectedTest, SimpleTestQuantizedInt4Weights) {
       kTfLiteActNone, output_data, kTfLiteInt4);
 }
 #endif  // !defined(HEXAGON)
+
+// Differential test: for every case in kFcFloatCases, compare the kernel under
+// test against the portable reference_ops::FullyConnected over a compact table
+// of shapes and params (batch 1 and >1, keep_num_dims, None/Relu/Relu6, with
+// and without bias, output depths that exercise CMSIS-NN tiling remainders, and
+// exact/inexact data). Inputs, weights and bias are generated procedurally and
+// the expected values are computed, not hardcoded.
+TEST(FullyConnectedTest, FloatDispatchMatchesReference) {
+  static float input_data[tflite::testing::kFcDiffMaxInputElements];
+  static float weights_data[tflite::testing::kFcDiffMaxWeightsElements];
+  static float bias_data[tflite::testing::kFcDiffMaxBiasElements];
+  static float output_data[tflite::testing::kFcDiffMaxOutputElements];
+  static float reference_data[tflite::testing::kFcDiffMaxOutputElements];
+  for (const auto& test_case : tflite::testing::kFcFloatCases) {
+    MicroPrintf("  fully connected float case: %s", test_case.name);
+    tflite::testing::TestFcFloatDifferential(test_case, input_data,
+                                             weights_data, bias_data,
+                                             output_data, reference_data);
+  }
+}
 
 TF_LITE_MICRO_TESTS_MAIN
