@@ -1017,11 +1017,15 @@ tflm_cc_test(
     ],
     deps = [
         ":kernel_runner",
+        ":kernel_util",
         "//tensorflow/lite/micro:micro_arena_constants",
         "//tensorflow/lite/micro:micro_common",
+        "//tensorflow/lite/micro:micro_log",
         "//tensorflow/lite/micro:micro_utils",
         "//tensorflow/lite/micro:op_resolvers",
         "//tensorflow/lite/micro:test_helpers",
+        "//tensorflow/lite/micro/kernels/internal:reference_base",
+        "//tensorflow/lite/micro/kernels/internal:types",
         "//tensorflow/lite/micro/testing:micro_test",
     ],
 )
