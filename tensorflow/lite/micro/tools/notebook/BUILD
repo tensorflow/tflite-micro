@@ -1,5 +1,9 @@
-load("@rules_python//python:defs.bzl", "py_binary", "py_library")
-load("//python:py_rules.bzl", "tflm_py_test")
+load(
+    "//python:py_rules.bzl",
+    "tflm_py_binary",
+    "tflm_py_library",
+    "tflm_py_test",
+)
 load(
     "//tensorflow/lite/micro:build_def.bzl",
     "INCOMPATIBLE_WITH_WINDOWS",
@@ -18,13 +22,13 @@ exports_files([
     "notebook_tool.py",
 ])
 
-py_library(
+tflm_py_library(
     name = "md_to_ipynb_lib",
     srcs = ["md_to_ipynb.py"],
     deps = ["//third_party/py/yaml"],
 )
 
-py_binary(
+tflm_py_binary(
     # Converts a jupytext markdown notebook to .ipynb with deterministic cell
     # ids, so that generated output can be diffed against a saved copy.
     name = "md_to_ipynb",

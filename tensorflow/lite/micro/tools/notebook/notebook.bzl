@@ -1,8 +1,8 @@
 """Bazel macro for a Jupyter notebook authored in markdown."""
 
-load("@rules_python//python:defs.bzl", "py_binary")
 load("@rules_shell//shell:sh_binary.bzl", "sh_binary")
 load("@rules_shell//shell:sh_test.bzl", "sh_test")
+load("//python:py_rules.bzl", "tflm_py_binary")
 load("//tensorflow/lite/micro:build_def.bzl", "INCOMPATIBLE_WITH_WINDOWS")
 
 _TOOLS = "//tensorflow/lite/micro/tools/notebook"
@@ -75,7 +75,7 @@ def tflm_notebook(name, packages = []):
     )
 
     for target, mode in [("lab", "lab"), ("run", "execute")]:
-        py_binary(
+        tflm_py_binary(
             name = name + "_" + target,
             srcs = [_TOOLS + ":notebook_tool.py"],
             args = [
