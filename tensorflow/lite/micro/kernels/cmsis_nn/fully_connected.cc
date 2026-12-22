@@ -51,6 +51,10 @@ void* Init(TfLiteContext* context, const char* buffer, size_t length) {
 }
 
 #if ARM_NN_ENABLE_F32
+// Float32 CMSIS-NN dispatch state stored in OpData::buffer_idx.
+constexpr int kCmsisFloat32Unsupported = -1;
+constexpr int kCmsisFloat32SupportedNoScratch = -2;
+
 // Returns true when the float32 node is a plain dense fully connected layer
 // that arm_fully_connected_f32 computes exactly like the reference kernel.
 // Everything else (shuffled/sparse weights, a non-float or wrongly sized bias,
@@ -132,7 +136,7 @@ TfLiteStatus PrepareFloat32(TfLiteContext* context,
                             const TfLiteTensor* filter,
                             const TfLiteTensor* bias,
                             const TfLiteTensor* output, OpData* data) {
-  data->buffer_idx = -1;
+  data->buffer_idx = kCmsisFloat32Unsupported;
 
   const TfLiteIntArray* bias_dims = bias == nullptr ? nullptr : bias->dims;
   const TfLiteType bias_type = bias == nullptr ? kTfLiteNoType : bias->type;
@@ -152,7 +156,9 @@ TfLiteStatus PrepareFloat32(TfLiteContext* context,
                              &output_dims);
   const int32_t buf_size = arm_fully_connected_f32_get_buffer_size(
       &fc_params, &input_dims, &filter_dims, &output_dims, ARM_NN_LAYOUT_NHWC);
-  if (buf_size > 0) {
+  if (buf_size == 0) {
+    data->buffer_idx = kCmsisFloat32SupportedNoScratch;
+  } else if (buf_size > 0) {
     TF_LITE_ENSURE_STATUS(context->RequestScratchBufferInArena(
         context, buf_size, &data->buffer_idx));
   }
@@ -166,14 +172,6 @@ arm_cmsis_nn_status EvalFloat32(TfLiteContext* context,
                                 const TfLiteEvalTensor* filter,
                                 const TfLiteEvalTensor* bias,
                                 TfLiteEvalTensor* output) {
-  const TfLiteIntArray* bias_dims = bias == nullptr ? nullptr : bias->dims;
-  const TfLiteType bias_type = bias == nullptr ? kTfLiteNoType : bias->type;
-  if (!IsCmsisFloat32FullyConnectedSupported(params, input->dims, filter->dims,
-                                             output->dims, bias_dims,
-                                             bias_type)) {
-    return ARM_CMSIS_NN_ARG_ERROR;
-  }
-
   cmsis_nn_fc_params_f32 fc_params;
   PopulateCmsisFloat32FcParams(params, &fc_params);
   cmsis_nn_dims input_dims;
@@ -182,12 +180,8 @@ arm_cmsis_nn_status EvalFloat32(TfLiteContext* context,
   cmsis_nn_dims output_dims;
   PopulateCmsisFloat32FcDims(data, &input_dims, &filter_dims, &cmsis_bias_dims,
                              &output_dims);
-  const int32_t buf_size = arm_fully_connected_f32_get_buffer_size(
-      &fc_params, &input_dims, &filter_dims, &output_dims, ARM_NN_LAYOUT_NHWC);
 
-  cmsis_nn_context ctx;
-  ctx.buf = nullptr;
-  ctx.size = buf_size;
+  cmsis_nn_context ctx = {nullptr, 0};
   if (data.buffer_idx >= 0) {
     ctx.buf = context->GetScratchBuffer(context, data.buffer_idx);
   }
@@ -587,8 +581,9 @@ TfLiteStatus Eval(TfLiteContext* context, TfLiteNode* node) {
       const float* bias_data =
           tflite::micro::GetOptionalTensorData<float>(bias);
 #if ARM_NN_ENABLE_F32
-      if (EvalFloat32(context, *params, data, input, filter, bias, output) ==
-          ARM_CMSIS_NN_SUCCESS) {
+      if (data.buffer_idx != kCmsisFloat32Unsupported &&
+          EvalFloat32(context, *params, data, input, filter, bias, output) ==
+              ARM_CMSIS_NN_SUCCESS) {
         break;
       }
       // Fall back to the reference kernel if CMSIS-NN rejected the arguments.

@@ -496,6 +496,7 @@ constexpr int kFcDiffMaxWeightsElements = 160;  // 7*20 large accum
 constexpr int kFcDiffMaxBiasElements = 9;       // remainder out channels
 constexpr int kFcDiffMaxOutputElements = 32;    // 3*8 batch / keep_num_dims
 constexpr int kFcDiffMaxTensors = 4;
+constexpr float kFcEvalSentinel = 123456.0f;
 
 // The table exercises batch 1 and >1, keep_num_dims true/false, None/Relu/Relu6
 // activations, with and without a bias, output depths that are not multiples of
@@ -595,7 +596,11 @@ RuntimeShape FcRuntimeShapeFromInts(const int* shape) {
 // not hardcoded.
 void TestFcFloatDifferential(const FcFloatTestCase& tc, float* input_data,
                              float* weights_data, float* bias_data,
-                             float* output_data, float* reference_data) {
+                             float* output_data, float* reference_data,
+                             TfLiteFullyConnectedWeightsFormat weights_format =
+                                 kTfLiteFullyConnectedWeightsFormatDefault,
+                             bool change_output_shape_after_prepare = false,
+                             bool expect_reference_with_eval_shape = false) {
   // IntArrayFromInts reinterprets the array as a TfLiteIntArray, so copy the
   // shapes out of the const table into mutable locals.
   int input_shape[6];
@@ -606,6 +611,9 @@ void TestFcFloatDifferential(const FcFloatTestCase& tc, float* input_data,
   memcpy(output_shape, tc.output_shape, sizeof(output_shape));
   const int output_depth = tc.weights_shape[1];
   int bias_shape[] = {1, output_depth};
+  int eval_output_shape[] = {5, 1, 1, 1, 1, output_depth};
+  const int eval_output_count =
+      ElementCount(*IntArrayFromInts(eval_output_shape));
 
   TfLiteIntArray* input_dims = IntArrayFromInts(input_shape);
   TfLiteIntArray* weights_dims = IntArrayFromInts(weights_shape);
@@ -628,14 +636,13 @@ void TestFcFloatDifferential(const FcFloatTestCase& tc, float* input_data,
   }
 
   // Run the kernel under test through KernelRunner.
-  TfLiteFullyConnectedParams builtin_data = {
-      tc.activation,
-      kTfLiteFullyConnectedWeightsFormatDefault,
-      tc.keep_num_dims,
-      false,
-      kTfLiteNoType,
-      nullptr,
-      0};
+  TfLiteFullyConnectedParams builtin_data = {tc.activation,
+                                             weights_format,
+                                             tc.keep_num_dims,
+                                             false,
+                                             kTfLiteNoType,
+                                             nullptr,
+                                             0};
 
   TfLiteTensor tensors[kFcDiffMaxTensors];
   int tensors_size = 0;
@@ -662,6 +669,16 @@ void TestFcFloatDifferential(const FcFloatTestCase& tc, float* input_data,
                              IntArrayFromInts(outputs_array_data),
                              &builtin_data);
   ASSERT_EQ(runner.InitAndPrepare(), kTfLiteOk);
+  if (change_output_shape_after_prepare) {
+    // The rank-5 eval-time shape would be rejected by
+    // IsCmsisFloat32FullyConnectedSupported and has fewer elements than the
+    // prepared output. Supported nodes must keep the CMSIS dispatch selected
+    // in Prepare; unsupported nodes must stay on the reference path.
+    tensors[tensors_size - 1].dims = IntArrayFromInts(eval_output_shape);
+    for (int i = 0; i < output_count; ++i) {
+      output_data[i] = kFcEvalSentinel;
+    }
+  }
   ASSERT_EQ(runner.Invoke(), kTfLiteOk);
 
   // Compute the expected output with the portable reference kernel.
@@ -672,7 +689,9 @@ void TestFcFloatDifferential(const FcFloatTestCase& tc, float* input_data,
 
   const RuntimeShape input_rt = FcRuntimeShapeFromInts(input_shape);
   const RuntimeShape weights_rt = FcRuntimeShapeFromInts(weights_shape);
-  const RuntimeShape output_rt = FcRuntimeShapeFromInts(output_shape);
+  const int* expected_output_shape =
+      expect_reference_with_eval_shape ? eval_output_shape : output_shape;
+  const RuntimeShape output_rt = FcRuntimeShapeFromInts(expected_output_shape);
   // Build the bias shape as a named local and pass it directly. Selecting it
   // with `tc.has_bias ? bias_rt : RuntimeShape()` would make the ternary a
   // prvalue and copy-construct a RuntimeShape; that copy is miscompiled by
@@ -688,9 +707,16 @@ void TestFcFloatDifferential(const FcFloatTestCase& tc, float* input_data,
   // Exact patterns must match to 1e-5; inexact patterns may differ by a few
   // ULP depending on accumulation order, so a small relative term is added.
   const float rel_tolerance = tc.inexact_data ? 1e-5f : 0.0f;
-  for (int i = 0; i < output_count; ++i) {
+  const int expected_output_count =
+      expect_reference_with_eval_shape ? eval_output_count : output_count;
+  for (int i = 0; i < expected_output_count; ++i) {
     EXPECT_NEAR(reference_data[i], output_data[i],
                 1e-5f + rel_tolerance * std::fabs(reference_data[i]));
+  }
+  if (change_output_shape_after_prepare && expect_reference_with_eval_shape) {
+    for (int i = expected_output_count; i < output_count; ++i) {
+      EXPECT_EQ(kFcEvalSentinel, output_data[i]);
+    }
   }
 }
 
@@ -1023,5 +1049,33 @@ TEST(FullyConnectedTest, FloatDispatchMatchesReference) {
                                              output_data, reference_data);
   }
 }
+
+#if defined(CMSIS_NN) && ARM_NN_ENABLE_F32
+TEST(FullyConnectedTest, FloatUnsupportedWeightsFormatFallsBackToReference) {
+  static float input_data[tflite::testing::kFcDiffMaxInputElements];
+  static float weights_data[tflite::testing::kFcDiffMaxWeightsElements];
+  static float bias_data[tflite::testing::kFcDiffMaxBiasElements];
+  static float output_data[tflite::testing::kFcDiffMaxOutputElements];
+  static float reference_data[tflite::testing::kFcDiffMaxOutputElements];
+  tflite::testing::TestFcFloatDifferential(
+      tflite::testing::kFcFloatCases[1], input_data, weights_data, bias_data,
+      output_data, reference_data,
+      kTfLiteFullyConnectedWeightsFormatShuffled4x16Int8,
+      /*change_output_shape_after_prepare=*/true,
+      /*expect_reference_with_eval_shape=*/true);
+}
+
+TEST(FullyConnectedTest, FloatSupportedDispatchDoesNotRecheckAtEval) {
+  static float input_data[tflite::testing::kFcDiffMaxInputElements];
+  static float weights_data[tflite::testing::kFcDiffMaxWeightsElements];
+  static float bias_data[tflite::testing::kFcDiffMaxBiasElements];
+  static float output_data[tflite::testing::kFcDiffMaxOutputElements];
+  static float reference_data[tflite::testing::kFcDiffMaxOutputElements];
+  tflite::testing::TestFcFloatDifferential(
+      tflite::testing::kFcFloatCases[1], input_data, weights_data, bias_data,
+      output_data, reference_data, kTfLiteFullyConnectedWeightsFormatDefault,
+      /*change_output_shape_after_prepare=*/true);
+}
+#endif  // defined(CMSIS_NN) && ARM_NN_ENABLE_F32
 
 TF_LITE_MICRO_TESTS_MAIN
