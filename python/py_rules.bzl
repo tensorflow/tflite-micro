@@ -81,27 +81,34 @@ def tflm_py_test(deps = [], **kwargs):
         **kwargs
     )
 
-def tflm_whl_test(name, srcs, **kwargs):
+_PYTHON_INTERPRETERS = {
+    "@rules_python//python/config_settings:is_python_3.10": "@python_3_10//:bin/python3",
+    "@rules_python//python/config_settings:is_python_3.11": "@python_3_11//:bin/python3",
+    "@rules_python//python/config_settings:is_python_3.12": "@python_3_12//:bin/python3",
+    "@rules_python//python/config_settings:is_python_3.13": "@python_3_13//:bin/python3",
+    "@rules_python//python/config_settings:is_python_3.14": "@python_3_14//:bin/python3",
+}
+
+def tflm_whl_test(
+        name,
+        srcs,
+        wheel = "//python/tflite_micro:whl",
+        args = [],
+        data = [],
+        **kwargs):
+    """Defines an sh_test that runs against a built wheel.
+
+    Passes the wheel path and the configured Python interpreter path as the
+    first two arguments to the test script, followed by any extra args.
+    """
     sh_test(
         name = name,
         srcs = srcs,
-        args = [
-            "$(rootpath :whl)",
-        ] + select({
-            "@rules_python//python/config_settings:is_python_3.10": ["$(rootpath @python_3_10//:bin/python3)"],
-            "@rules_python//python/config_settings:is_python_3.11": ["$(rootpath @python_3_11//:bin/python3)"],
-            "@rules_python//python/config_settings:is_python_3.12": ["$(rootpath @python_3_12//:bin/python3)"],
-            "@rules_python//python/config_settings:is_python_3.13": ["$(rootpath @python_3_13//:bin/python3)"],
-            "@rules_python//python/config_settings:is_python_3.14": ["$(rootpath @python_3_14//:bin/python3)"],
-        }),
-        data = [
-            ":whl",
-            "@python_3_10//:bin/python3",
-            "@python_3_11//:bin/python3",
-            "@python_3_12//:bin/python3",
-            "@python_3_13//:bin/python3",
-            "@python_3_14//:bin/python3",
-        ],
+        args = ["$(rootpath %s)" % wheel] + select({
+            setting: ["$(rootpath %s)" % interpreter]
+            for setting, interpreter in _PYTHON_INTERPRETERS.items()
+        }) + args,
+        data = [wheel] + _PYTHON_INTERPRETERS.values() + data,
         **kwargs
     )
 
