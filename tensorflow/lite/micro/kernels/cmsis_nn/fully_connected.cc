@@ -181,6 +181,10 @@ arm_cmsis_nn_status EvalFloat32(TfLiteContext* context,
   PopulateCmsisFloat32FcDims(data, &input_dims, &filter_dims, &cmsis_bias_dims,
                              &output_dims);
 
+  // arm_fully_connected_f32_get_buffer_size() is queried during Prepare, not
+  // Eval. The current F32 kernel returns zero, and Prepare records the
+  // supported bufferless case as kCmsisFloat32SupportedNoScratch. Eval
+  // therefore uses a null/zero context and must not recompute the requirement.
   cmsis_nn_context ctx = {nullptr, 0};
   if (data.buffer_idx >= 0) {
     ctx.buf = context->GetScratchBuffer(context, data.buffer_idx);
