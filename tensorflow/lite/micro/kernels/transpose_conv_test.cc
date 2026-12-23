@@ -66,6 +66,26 @@ static const TfLiteConvParams common_conv_params = {
     1,
     kTfLiteNoType};
 
+#if !defined(XTENSA)
+// Data for the quantized tests with a fused activation. Without the RELU, the
+// positions that are 0 in the golden output have negative values.
+static int kFusedReluInputShape[] = {4, 1, 4, 4, 1};
+static const float kFusedReluInputData[] = {1, 2,  -3,  -4,  5,  6,  -7, -8,
+                                            9, 10, -11, -12, 13, 14, 15, 16};
+static int kFusedReluFilterShape[] = {4, 1, 3, 3, 1};
+static const float kFusedReluFilterData[] = {1, 2, 3, 4, 5, 6, 7, 8, 9};
+static const float kFusedReluGoldenData[kOutputElements] = {
+    29, 24, 0, 0, 99, 72, 0, 0, 207, 186, 0, 0, 263, 292, 141, 0};
+static const TfLiteConvParams kFusedReluConvParams = {
+    kTfLitePaddingSame,  // padding
+    1,                   // stride_width
+    1,                   // stride_height
+    kTfLiteActRelu,
+    1,
+    1,
+    kTfLiteNoType};
+#endif  // !defined(XTENSA)
+
 template <typename T>
 TfLiteStatus InvokeTransposeConv(TfLiteTensor* tensors, int tensors_size,
                                  int output_length,
@@ -394,6 +414,64 @@ TEST(TransposeConvTest, SimpleTestQuantized16x8PerChannelWithInt16Bias) {
       golden_quantized, output_scale, output_zero_point,
       &tflite::testing::common_conv_params, output_data);
 }
+
+// TODO(#4070): the Xtensa kernel ignores the fused activation of quantized
+// models.
+#if !defined(XTENSA)
+TEST(TransposeConvTest, QuantizedPerChannelFusedReluTest) {
+  int8_t output_data[tflite::testing::kOutputElements];
+
+  const float input_scale = 1.0f;
+  const float output_scale = 4.0f;
+  const float filter_scale = 1.0f;
+  const int input_zero_point = 0;
+  const int output_zero_point = 0;
+
+  int8_t input_quantized[tflite::testing::kOutputElements];
+  int8_t filter_quantized[9];
+  int32_t bias_quantized[tflite::testing::kBiasElements];
+  int8_t golden_quantized[tflite::testing::kOutputElements];
+  int zero_points[tflite::testing::kBiasElements + 1];
+  float scales[tflite::testing::kBiasElements + 1];
+
+  tflite::testing::TestTransposeConvQuantized(
+      tflite::testing::kFusedReluInputShape,
+      tflite::testing::kFusedReluInputData, input_quantized, input_scale,
+      input_zero_point, tflite::testing::kFusedReluFilterShape,
+      tflite::testing::kFusedReluFilterData, filter_quantized, filter_scale,
+      tflite::testing::kBiasShape, tflite::testing::kBiasData, bias_quantized,
+      scales, zero_points, tflite::testing::kOutputShape,
+      tflite::testing::kFusedReluGoldenData, golden_quantized, output_scale,
+      output_zero_point, &tflite::testing::kFusedReluConvParams, output_data);
+}
+
+TEST(TransposeConvTest, Quantized16x8PerChannelFusedReluTest) {
+  int16_t output_data[tflite::testing::kOutputElements];
+
+  const float input_scale = 1.0f;
+  const float output_scale = 1.0f;
+  const float filter_scale = 1.0f;
+  const int input_zero_point = 0;
+  const int output_zero_point = 0;
+
+  int16_t input_quantized[tflite::testing::kOutputElements];
+  int8_t filter_quantized[9];
+  std::int64_t bias_quantized[tflite::testing::kBiasElements];
+  int16_t golden_quantized[tflite::testing::kOutputElements];
+  int zero_points[tflite::testing::kBiasElements + 1];
+  float scales[tflite::testing::kBiasElements + 1];
+
+  tflite::testing::TestTransposeConvQuantized(
+      tflite::testing::kFusedReluInputShape,
+      tflite::testing::kFusedReluInputData, input_quantized, input_scale,
+      input_zero_point, tflite::testing::kFusedReluFilterShape,
+      tflite::testing::kFusedReluFilterData, filter_quantized, filter_scale,
+      tflite::testing::kBiasShape, tflite::testing::kBiasData, bias_quantized,
+      scales, zero_points, tflite::testing::kOutputShape,
+      tflite::testing::kFusedReluGoldenData, golden_quantized, output_scale,
+      output_zero_point, &tflite::testing::kFusedReluConvParams, output_data);
+}
+#endif  // !defined(XTENSA)
 
 TEST(TransposeConvTest, InputOutputDifferentTypeIsError) {
   using tflite::testing::CreateQuantizedTensor;
