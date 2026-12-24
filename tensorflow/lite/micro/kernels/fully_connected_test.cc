@@ -673,7 +673,10 @@ void TestFcFloatDifferential(const FcFloatTestCase& tc, float* input_data,
     // The rank-5 eval-time shape would be rejected by
     // IsCmsisFloat32FullyConnectedSupported and has fewer elements than the
     // prepared output. Supported nodes must keep the CMSIS dispatch selected
-    // in Prepare; unsupported nodes must stay on the reference path.
+    // in Prepare; unsupported nodes must stay on the reference path. A
+    // supported bufferless node leaves buffer_idx at the invalid scratch
+    // index, so this also proves Eval uses cmsis_f32_buffer_size rather than
+    // buffer_idx to select the CMSIS-NN kernel.
     tensors[tensors_size - 1].dims = IntArrayFromInts(eval_output_shape);
     for (int i = 0; i < output_count; ++i) {
       output_data[i] = kFcEvalSentinel;
@@ -1057,6 +1060,10 @@ TEST(FullyConnectedTest, FloatUnsupportedWeightsFormatFallsBackToReference) {
   static float bias_data[tflite::testing::kFcDiffMaxBiasElements];
   static float output_data[tflite::testing::kFcDiffMaxOutputElements];
   static float reference_data[tflite::testing::kFcDiffMaxOutputElements];
+  // The shuffled weights format is a valid node but unsupported by the
+  // CMSIS-NN F32 kernel, so Prepare leaves cmsis_f32_buffer_size at
+  // kCmsisFloat32Unsupported. Eval must use the reference kernel even though
+  // the eval-time output shape is valid for the reference kernel.
   tflite::testing::TestFcFloatDifferential(
       tflite::testing::kFcFloatCases[1], input_data, weights_data, bias_data,
       output_data, reference_data,
@@ -1071,6 +1078,12 @@ TEST(FullyConnectedTest, FloatSupportedDispatchDoesNotRecheckAtEval) {
   static float bias_data[tflite::testing::kFcDiffMaxBiasElements];
   static float output_data[tflite::testing::kFcDiffMaxOutputElements];
   static float reference_data[tflite::testing::kFcDiffMaxOutputElements];
+  // Prepare stores cmsis_f32_buffer_size = 0 for the supported bufferless F32
+  // kernel and leaves buffer_idx at the invalid scratch index. The eval-time
+  // rank-5 shape would be rejected by the support predicate; matching the
+  // reference for the prepared shape proves Eval uses the Prepare decision
+  // and stored buffer size instead of rechecking support or keying off
+  // buffer_idx.
   tflite::testing::TestFcFloatDifferential(
       tflite::testing::kFcFloatCases[1], input_data, weights_data, bias_data,
       output_data, reference_data, kTfLiteFullyConnectedWeightsFormatDefault,

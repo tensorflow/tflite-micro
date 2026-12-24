@@ -44,6 +44,12 @@ struct OpData {
   int32_t batches;
   int32_t accum_depth;
   int32_t output_depth;
+
+  // Scratch buffer size required by the CMSIS-NN F32 fully connected kernel.
+  // Prepare stores arm_fully_connected_f32_get_buffer_size()'s exact result:
+  // kCmsisFloat32Unsupported for a node that must use the reference kernel,
+  // zero for a supported bufferless kernel, or a positive required size.
+  int32_t cmsis_f32_buffer_size;
 };
 
 void* Init(TfLiteContext* context, const char* buffer, size_t length) {
@@ -51,9 +57,11 @@ void* Init(TfLiteContext* context, const char* buffer, size_t length) {
 }
 
 #if ARM_NN_ENABLE_F32
-// Float32 CMSIS-NN dispatch state stored in OpData::buffer_idx.
-constexpr int kCmsisFloat32Unsupported = -1;
-constexpr int kCmsisFloat32SupportedNoScratch = -2;
+// Value stored in OpData::cmsis_f32_buffer_size when the CMSIS-NN F32 fully
+// connected kernel does not support the node and the reference kernel is used.
+// Supported nodes store arm_fully_connected_f32_get_buffer_size()'s result:
+// zero for a bufferless kernel, or the required scratch size in bytes.
+constexpr int32_t kCmsisFloat32Unsupported = -1;
 
 // Returns true when the float32 node is a plain dense fully connected layer
 // that arm_fully_connected_f32 computes exactly like the reference kernel.
@@ -136,7 +144,8 @@ TfLiteStatus PrepareFloat32(TfLiteContext* context,
                             const TfLiteTensor* filter,
                             const TfLiteTensor* bias,
                             const TfLiteTensor* output, OpData* data) {
-  data->buffer_idx = kCmsisFloat32Unsupported;
+  data->cmsis_f32_buffer_size = kCmsisFloat32Unsupported;
+  data->buffer_idx = -1;
 
   const TfLiteIntArray* bias_dims = bias == nullptr ? nullptr : bias->dims;
   const TfLiteType bias_type = bias == nullptr ? kTfLiteNoType : bias->type;
@@ -156,9 +165,8 @@ TfLiteStatus PrepareFloat32(TfLiteContext* context,
                              &output_dims);
   const int32_t buf_size = arm_fully_connected_f32_get_buffer_size(
       &fc_params, &input_dims, &filter_dims, &output_dims, ARM_NN_LAYOUT_NHWC);
-  if (buf_size == 0) {
-    data->buffer_idx = kCmsisFloat32SupportedNoScratch;
-  } else if (buf_size > 0) {
+  data->cmsis_f32_buffer_size = buf_size;
+  if (buf_size > 0) {
     TF_LITE_ENSURE_STATUS(context->RequestScratchBufferInArena(
         context, buf_size, &data->buffer_idx));
   }
@@ -181,12 +189,11 @@ arm_cmsis_nn_status EvalFloat32(TfLiteContext* context,
   PopulateCmsisFloat32FcDims(data, &input_dims, &filter_dims, &cmsis_bias_dims,
                              &output_dims);
 
-  // arm_fully_connected_f32_get_buffer_size() is queried during Prepare, not
-  // Eval. The current F32 kernel returns zero, and Prepare records the
-  // supported bufferless case as kCmsisFloat32SupportedNoScratch. Eval
-  // therefore uses a null/zero context and must not recompute the requirement.
-  cmsis_nn_context ctx = {nullptr, 0};
-  if (data.buffer_idx >= 0) {
+  // The scratch requirement is queried once in Prepare and stored in
+  // OpData::cmsis_f32_buffer_size. Zero is a valid bufferless kernel, so only
+  // positive sizes have a scratch buffer.
+  cmsis_nn_context ctx = {nullptr, data.cmsis_f32_buffer_size};
+  if (ctx.size > 0) {
     ctx.buf = context->GetScratchBuffer(context, data.buffer_idx);
   }
 
@@ -585,12 +592,13 @@ TfLiteStatus Eval(TfLiteContext* context, TfLiteNode* node) {
       const float* bias_data =
           tflite::micro::GetOptionalTensorData<float>(bias);
 #if ARM_NN_ENABLE_F32
-      if (data.buffer_idx != kCmsisFloat32Unsupported &&
+      if (data.cmsis_f32_buffer_size >= 0 &&
           EvalFloat32(context, *params, data, input, filter, bias, output) ==
               ARM_CMSIS_NN_SUCCESS) {
         break;
       }
-      // Fall back to the reference kernel if CMSIS-NN rejected the arguments.
+      // Fall back to the reference kernel when Prepare marked the node
+      // unsupported or CMSIS-NN rejected the arguments.
 #endif  // ARM_NN_ENABLE_F32
       tflite::micro::reference_ops::FullyConnected(
           FullyConnectedParamsFloat(params->activation),
