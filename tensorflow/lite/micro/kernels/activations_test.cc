@@ -370,4 +370,48 @@ TEST(ActivationsTest, SimpleRelu6TestInt16) {
                                   output_zero_point, output_data);
 }
 
+TEST(ActivationsTest, Relu6TestInt8DifferentOutputScale) {
+  const int elements_count = 10;
+
+  int input_shape[] = {2, 1, 5};
+  const float input_data[] = {1, 2, 4, 6, 8, -1, -2, -3, -4, -5};
+  int8_t input_quantized[elements_count];
+  int output_shape[] = {2, 1, 5};
+  const float golden[] = {1, 2, 4, 6, 6, 0, 0, 0, 0, 0};
+  int8_t golden_quantized[elements_count];
+  int8_t output_data[elements_count];
+
+  const float input_scale = 0.125f;
+  const int input_zero_point = 10;
+  const float output_scale = 0.03125f;
+  const int output_zero_point = -128;
+
+  tflite::testing::TestRelu6Int8(input_shape, input_data, input_quantized,
+                                 input_scale, input_zero_point, golden,
+                                 golden_quantized, output_shape, output_scale,
+                                 output_zero_point, output_data);
+}
+
+TEST(ActivationsTest, Relu6TestInt16DifferentOutputScale) {
+  const int elements_count = 10;
+
+  int input_shape[] = {2, 1, 5};
+  const float input_data[] = {1, 2, 4, 6, 8, -1, -2, -3, -4, -5};
+  int16_t input_quantized[elements_count];
+  int output_shape[] = {2, 1, 5};
+  const float golden[] = {1, 2, 4, 6, 6, 0, 0, 0, 0, 0};
+  int16_t golden_quantized[elements_count];
+  int16_t output_data[elements_count];
+
+  const float input_scale = 0.5f;
+  const int input_zero_point = 0;
+  const float output_scale = 0.25f;
+  const int output_zero_point = 0;
+
+  tflite::testing::TestRelu6Int16(input_shape, input_data, input_quantized,
+                                  input_scale, input_zero_point, golden,
+                                  golden_quantized, output_shape, output_scale,
+                                  output_zero_point, output_data);
+}
+
 TF_LITE_MICRO_TESTS_MAIN
