@@ -17,7 +17,6 @@ limitations under the License.
 
 #include <algorithm>
 #include <limits>
-#include <vector>
 
 #include "tensorflow/lite/micro/compatibility.h"
 #include "tensorflow/lite/micro/kernels/internal/common.h"
@@ -65,23 +64,23 @@ inline void PerChannelQuantize(
   const int32_t quantized_dimension = op_params.quantized_dimension;
   const int32_t num_dims = input_shape.DimensionsCount();
   const int32_t* dims_data = input_shape.DimsData();
-  std::vector<int> current_dim(num_dims, 0);
+  RuntimeShape current_dim(num_dims, 0);
   static constexpr int32_t min_val = std::numeric_limits<OutputT>::min();
   static constexpr int32_t max_val = std::numeric_limits<OutputT>::max();
 
   do {
     size_t offset =
         ReducedOutputOffset(num_dims, reinterpret_cast<const int*>(dims_data),
-                            current_dim.data(), 0, nullptr);
+                            current_dim.DimsData(), 0, nullptr);
     const InputT val = input_data[offset];
-    const int channel = current_dim[quantized_dimension];
+    const int channel = current_dim.Dims(quantized_dimension);
     int32_t unclamped = static_cast<int32_t>(TfLiteRound(
                             val / static_cast<float>(scale[channel]))) +
                         zero_point[channel];
     int32_t clamped = std::min(std::max(unclamped, min_val), max_val);
     output_data[offset] = static_cast<OutputT>(clamped);
   } while (NextIndex(num_dims, reinterpret_cast<const int*>(dims_data),
-                     current_dim.data()));
+                     current_dim.DimsData()));
 }
 
 }  // namespace reference_ops
