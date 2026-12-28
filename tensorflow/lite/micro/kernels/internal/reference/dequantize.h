@@ -17,7 +17,6 @@ limitations under the License.
 
 #include <limits.h>
 
-#include <vector>
 
 #include "tensorflow/lite/micro/kernels/internal/common.h"
 #include "tensorflow/lite/micro/kernels/internal/types.h"
@@ -58,19 +57,19 @@ inline void PerChannelDequantize(
   const int32_t quantized_dimension = op_params.quantized_dimension;
   const int32_t num_dims = input_shape.DimensionsCount();
   const int32_t* dims_data = input_shape.DimsData();
-  std::vector<int> current_dim(num_dims, 0);
+  RuntimeShape current_dim(num_dims, 0);
 
   do {
     size_t offset =
         ReducedOutputOffset(num_dims, reinterpret_cast<const int*>(dims_data),
-                            current_dim.data(), 0, nullptr);
-    const int channel = current_dim[quantized_dimension];
+                            current_dim.DimsData(), 0, nullptr);
+    const int channel = current_dim.Dims(quantized_dimension);
     const int32_t val = input_data[offset];
     const float result =
         static_cast<float>(scale[channel] * (val - zero_point[channel]));
     output_data[offset] = result;
   } while (NextIndex(num_dims, reinterpret_cast<const int*>(dims_data),
-                     current_dim.data()));
+                     current_dim.DimsData()));
 }
 
 }  // namespace reference_ops

@@ -16,7 +16,6 @@ limitations under the License.
 #define TENSORFLOW_LITE_MICRO_KERNELS_INTERNAL_REFERENCE_BROADCAST_TO_H_
 
 #include <cstddef>
-#include <vector>
 
 #include "tensorflow/lite/micro/kernels/internal/common.h"
 #include "tensorflow/lite/micro/micro_common.h"
@@ -118,8 +117,8 @@ inline void BroadcastTo(const RuntimeShape& unextended_input_shape,
     return;
   }
 
-  std::vector<int> input_strides(dims);
-  std::vector<int> output_strides(dims);
+  int input_strides[RuntimeShape::kMaxSmallSize];
+  int output_strides[RuntimeShape::kMaxSmallSize];
   input_strides[dims - 1] = 1;
   output_strides[dims - 1] = 1;
   for (int i = dims - 2; i >= 0; --i) {

@@ -36,8 +36,8 @@ inline void Slice(const std::vector<int>& begins,
                   const RuntimeShape& output_shape,
                   SequentialTensorWriter<T>* writer) {
   const int dims = input_shape.DimensionsCount();
-  std::vector<int> input_strides(dims);
-  std::vector<int> output_strides(dims);
+  int input_strides[RuntimeShape::kMaxSmallSize];
+  int output_strides[RuntimeShape::kMaxSmallSize];
   if (dims == 0) {
     writer->Write(0);
     return;
