@@ -18,6 +18,7 @@ limitations under the License.
 #include "arm_nnfunctions.h"
 #include "tensorflow/lite/micro/builtin_op_data.h"
 #include "tensorflow/lite/micro/compatibility.h"
+#include "tensorflow/lite/micro/kernels/add.h"
 #include "tensorflow/lite/micro/kernels/internal/quantization_util.h"
 #include "tensorflow/lite/micro/kernels/internal/reference/integer_ops/add.h"
 #include "tensorflow/lite/micro/kernels/internal/reference/process_broadcast_shapes.h"
@@ -303,7 +304,8 @@ TfLiteStatus PrepareAdd(TfLiteContext* context, TfLiteNode* node) {
   TF_LITE_ENSURE_MSG(
       context,
       input1->type == kTfLiteFloat32 || input1->type == kTfLiteInt32 ||
-          input1->type == kTfLiteInt16 || input1->type == kTfLiteInt8,
+          input1->type == kTfLiteInt64 || input1->type == kTfLiteInt16 ||
+          input1->type == kTfLiteInt8,
       "Input data type not supported");
   TF_LITE_ENSURE_MSG(context, input1->type == input2->type,
                      "Hybrid models are not supported on TFLite Micro.");
@@ -320,8 +322,9 @@ TfLiteStatus PrepareAdd(TfLiteContext* context, TfLiteNode* node) {
   TF_LITE_ENSURE_STATUS(
       CalculateOpData(context, params, input1, input2, output, data));
 
-  if (output->type == kTfLiteInt32) {
-    // Only support int32 unquantized add for now.
+  if (output->type == kTfLiteInt64) {
+    TF_LITE_ENSURE_STATUS(CheckAddInt64(context, input1, input2, output));
+  } else if (output->type == kTfLiteInt32) {
     TF_LITE_ENSURE_EQ(context, input1->quantization.type,
                       kTfLiteNoQuantization);
     TF_LITE_ENSURE_EQ(context, input2->quantization.type,
@@ -348,7 +351,9 @@ TfLiteStatus EvalAdd(TfLiteContext* context, TfLiteNode* node) {
   TFLITE_DCHECK(node->user_data != nullptr);
   const OpData* data = static_cast<const OpData*>(node->user_data);
 
-  if (output->type == kTfLiteFloat32 || output->type == kTfLiteInt32) {
+  if (output->type == kTfLiteInt64) {
+    EvalAddInt64(params->activation, input1, input2, output);
+  } else if (output->type == kTfLiteFloat32 || output->type == kTfLiteInt32) {
     TF_LITE_ENSURE_OK(
         context, EvalAdd(context, node, params, data, input1, input2, output));
   } else if (output->type == kTfLiteInt8 || output->type == kTfLiteInt16) {
