@@ -14,6 +14,7 @@ limitations under the License.
 ==============================================================================*/
 
 #include <cstdint>
+#include <type_traits>
 
 #include "tensorflow/lite/micro/builtin_op_data.h"
 #include "tensorflow/lite/micro/kernels/kernel_runner.h"
@@ -82,7 +83,11 @@ void ValidateAddGoldens(TfLiteTensor* tensors, int tensors_size,
   EXPECT_EQ(kTfLiteOk, runner.Invoke());
 
   for (int i = 0; i < output_size; ++i) {
-    EXPECT_NEAR(golden[i], output[i], tolerance);
+    if constexpr (std::is_same_v<T, int64_t>) {
+      EXPECT_EQ(golden[i], output[i]);
+    } else {
+      EXPECT_NEAR(golden[i], output[i], tolerance);
+    }
   }
 }
 
@@ -107,10 +112,11 @@ void TestAddFloat(int* input1_dims_data, const float* input1_data,
                      ElementCount(*output_dims), activation);
 }
 
-void TestAddInt32(int* input1_dims_data, const int32_t* input1_data,
-                  int* input2_dims_data, const int32_t* input2_data,
-                  int* output_dims_data, const int32_t* expected_output,
-                  TfLiteFusedActivation activation, int32_t* output_data) {
+template <typename T>
+void TestAddTyped(int* input1_dims_data, const T* input1_data,
+                  int* input2_dims_data, const T* input2_data,
+                  int* output_dims_data, const T* expected_output,
+                  TfLiteFusedActivation activation, T* output_data) {
   TfLiteIntArray* input1_dims = IntArrayFromInts(input1_dims_data);
   TfLiteIntArray* input2_dims = IntArrayFromInts(input2_dims_data);
   TfLiteIntArray* output_dims = IntArrayFromInts(output_dims_data);
@@ -246,9 +252,54 @@ TEST(AddTest, Int32AddNoActivation) {
   const int32_t golden_values[] = {1, 2147483647, -2147483648, 419644487};
   constexpr int kOutputDimsCount = 4;
   int32_t output_data[kOutputDimsCount];
-  tflite::testing::TestAddInt32(inout_shape, input1_values, inout_shape,
+  tflite::testing::TestAddTyped(inout_shape, input1_values, inout_shape,
                                 input2_values, inout_shape, golden_values,
                                 kTfLiteActNone, output_data);
+}
+
+TEST(AddTest, Int64AddNoActivation) {
+  int shape[] = {1, 4};
+  constexpr int64_t kLarge = int64_t{1} << 54;
+  const int64_t lhs[] = {kLarge, -kLarge, INT64_MAX, INT64_MIN};
+  const int64_t rhs[] = {1, -1, 1, -1};
+  const int64_t expected[] = {kLarge + 1, -kLarge - 1, INT64_MIN, INT64_MAX};
+  int64_t output[4];
+  tflite::testing::TestAddTyped(shape, lhs, shape, rhs, shape, expected,
+                                kTfLiteActNone, output);
+}
+
+TEST(AddTest, Int64AddScalar) {
+  int shape[] = {0};
+  const int64_t counter = INT32_MAX;
+  const int64_t increment = 1;
+  const int64_t expected = counter + increment;
+  int64_t output;
+  tflite::testing::TestAddTyped(shape, &counter, shape, &increment, shape,
+                                &expected, kTfLiteActNone, &output);
+}
+
+TEST(AddTest, Int64AddBroadcast) {
+  int lhs_shape[] = {2, 2, 1};
+  int rhs_shape[] = {1, 2};
+  int output_shape[] = {2, 2, 2};
+  constexpr int64_t kLarge = int64_t{1} << 40;
+  const int64_t lhs[] = {kLarge, -kLarge};
+  const int64_t rhs[] = {-3, 5};
+  const int64_t expected[] = {kLarge - 3, kLarge + 5, -kLarge - 3, -kLarge + 5};
+  int64_t output[4];
+  tflite::testing::TestAddTyped(lhs_shape, lhs, rhs_shape, rhs, output_shape,
+                                expected, kTfLiteActNone, output);
+}
+
+TEST(AddTest, Int64AddBroadcastRelu6) {
+  int scalar_shape[] = {0};
+  int shape[] = {1, 3};
+  const int64_t bias = 2;
+  const int64_t values[] = {-10, 1, 10};
+  const int64_t expected[] = {0, 3, 6};
+  int64_t output[3];
+  tflite::testing::TestAddTyped(scalar_shape, &bias, shape, values, shape,
+                                expected, kTfLiteActRelu6, output);
 }
 
 TEST(AddTest, QuantizedAddNoActivationInt8) {
