@@ -46,8 +46,7 @@ TfLiteStatus CheckAddInt64(TfLiteContext* context, const TfLiteTensor* input1,
 
 void EvalAddInt64(TfLiteFusedActivation activation,
                   const TfLiteEvalTensor* input1,
-                  const TfLiteEvalTensor* input2,
-                  TfLiteEvalTensor* output) {
+                  const TfLiteEvalTensor* input2, TfLiteEvalTensor* output) {
   int64_t activation_min, activation_max;
   CalculateActivationRange(activation, &activation_min, &activation_max);
   auto add = [activation_min, activation_max](int64_t a, int64_t b) {
