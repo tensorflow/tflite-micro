@@ -65,8 +65,7 @@ TfLiteStatus CheckAddInt64(TfLiteContext* context, const TfLiteTensor* input1,
 
 void EvalAddInt64(TfLiteFusedActivation activation,
                   const TfLiteEvalTensor* input1,
-                  const TfLiteEvalTensor* input2,
-                  TfLiteEvalTensor* output);
+                  const TfLiteEvalTensor* input2, TfLiteEvalTensor* output);
 
 // Generic must define registration function.
 TFLMRegistration Register_ADD();
