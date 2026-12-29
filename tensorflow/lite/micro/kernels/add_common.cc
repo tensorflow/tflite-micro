@@ -16,8 +16,10 @@ limitations under the License.
 #include "tensorflow/lite/micro/builtin_op_data.h"
 #include "tensorflow/lite/micro/compatibility.h"
 #include "tensorflow/lite/micro/kernels/add.h"
+#include "tensorflow/lite/micro/kernels/internal/common.h"
 #include "tensorflow/lite/micro/kernels/internal/quantization_util.h"
 #include "tensorflow/lite/micro/kernels/internal/reference/add.h"
+#include "tensorflow/lite/micro/kernels/internal/reference/broadcast_loop.h"
 #include "tensorflow/lite/micro/kernels/internal/reference/integer_ops/add.h"
 #include "tensorflow/lite/micro/kernels/internal/reference/process_broadcast_shapes.h"
 #include "tensorflow/lite/micro/kernels/internal/tensor_ctypes.h"
@@ -30,6 +32,32 @@ namespace micro {
 const int kAddInputTensor1 = 0;
 const int kAddInputTensor2 = 1;
 const int kAddOutputTensor = 0;
+
+TfLiteStatus CheckAddInt64(TfLiteContext* context, const TfLiteTensor* input1,
+                           const TfLiteTensor* input2,
+                           const TfLiteTensor* output) {
+  TF_LITE_ENSURE_EQ(context, input1->type, kTfLiteInt64);
+  TF_LITE_ENSURE_EQ(context, input2->type, kTfLiteInt64);
+  TF_LITE_ENSURE_EQ(context, input1->quantization.type, kTfLiteNoQuantization);
+  TF_LITE_ENSURE_EQ(context, input2->quantization.type, kTfLiteNoQuantization);
+  TF_LITE_ENSURE_EQ(context, output->quantization.type, kTfLiteNoQuantization);
+  return kTfLiteOk;
+}
+
+void EvalAddInt64(TfLiteFusedActivation activation,
+                  const TfLiteEvalTensor* input1,
+                  const TfLiteEvalTensor* input2, TfLiteEvalTensor* output) {
+  int64_t activation_min, activation_max;
+  CalculateActivationRange(activation, &activation_min, &activation_max);
+  auto add = [activation_min, activation_max](int64_t a, int64_t b) {
+    return ActivationFunctionWithMinMax(WrappingAdd(a, b), activation_min,
+                                        activation_max);
+  };
+  reference_ops::BroadcastBinaryOpSimple(
+      GetTensorShape(input1), GetTensorData<int64_t>(input1),
+      GetTensorShape(input2), GetTensorData<int64_t>(input2),
+      GetTensorShape(output), GetTensorData<int64_t>(output), add);
+}
 
 TfLiteStatus CalculateOpDataAdd(TfLiteContext* context, TfLiteAddParams* params,
                                 const TfLiteTensor* input1,
@@ -98,8 +126,9 @@ TfLiteStatus AddPrepare(TfLiteContext* context, TfLiteNode* node) {
   TF_LITE_ENSURE_STATUS(
       CalculateOpDataAdd(context, params, input1, input2, output, data));
 
-  if (output->type == kTfLiteInt32) {
-    // Only support int32 unquantized add for now.
+  if (output->type == kTfLiteInt64) {
+    TF_LITE_ENSURE_STATUS(CheckAddInt64(context, input1, input2, output));
+  } else if (output->type == kTfLiteInt32) {
     TF_LITE_ENSURE_EQ(context, input1->quantization.type,
                       kTfLiteNoQuantization);
     TF_LITE_ENSURE_EQ(context, input2->quantization.type,

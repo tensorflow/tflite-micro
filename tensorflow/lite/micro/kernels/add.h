@@ -59,6 +59,14 @@ TfLiteStatus CalculateOpDataAdd(TfLiteContext* context, TfLiteAddParams* params,
 
 TfLiteStatus AddPrepare(TfLiteContext* context, TfLiteNode* node);
 
+TfLiteStatus CheckAddInt64(TfLiteContext* context, const TfLiteTensor* input1,
+                           const TfLiteTensor* input2,
+                           const TfLiteTensor* output);
+
+void EvalAddInt64(TfLiteFusedActivation activation,
+                  const TfLiteEvalTensor* input1,
+                  const TfLiteEvalTensor* input2, TfLiteEvalTensor* output);
+
 // Generic must define registration function.
 TFLMRegistration Register_ADD();
 
