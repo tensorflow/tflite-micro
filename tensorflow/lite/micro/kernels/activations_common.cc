@@ -25,7 +25,6 @@ limitations under the License.
 #include "tensorflow/lite/micro/kernels/internal/types.h"
 #include "tensorflow/lite/micro/kernels/kernel_util.h"
 #include "tensorflow/lite/micro/micro_common.h"
-#include "tensorflow/lite/micro/micro_utils.h"
 
 namespace tflite {
 namespace micro {
@@ -34,9 +33,8 @@ const int kActivationsOutputTensor = 0;
 
 template <typename T>
 void CalculateReluOpData(const TfLiteTensor* input, TfLiteTensor* output,
-                         ReluOpData* data) {
+                         float act_max, ReluOpData* data) {
   float act_min = 0.0;
-  float act_max = std::numeric_limits<float>::infinity();
   double real_multiplier = static_cast<double>(input->params.scale) /
                            static_cast<double>(output->params.scale);
 
@@ -96,12 +94,13 @@ TfLiteStatus ReluPrepare(TfLiteContext* context, TfLiteNode* node) {
       micro_context->AllocateTempOutputTensor(node, kActivationsOutputTensor);
   TF_LITE_ENSURE(context, output != nullptr);
 
+  const float act_max = std::numeric_limits<float>::infinity();
   if (input->type == kTfLiteInt8) {
-    CalculateReluOpData<int8_t>(input, output, data);
+    CalculateReluOpData<int8_t>(input, output, act_max, data);
   } else if (input->type == kTfLiteInt16) {
     TF_LITE_ENSURE_EQ(context, input->params.zero_point, 0);
     TF_LITE_ENSURE_EQ(context, output->params.zero_point, 0);
-    CalculateReluOpData<int16_t>(input, output, data);
+    CalculateReluOpData<int16_t>(input, output, act_max, data);
   }
 
   micro_context->DeallocateTempTfLiteTensor(input);
@@ -113,26 +112,25 @@ TfLiteStatus ReluPrepare(TfLiteContext* context, TfLiteNode* node) {
 TfLiteStatus Relu6Prepare(TfLiteContext* context, TfLiteNode* node) {
   TFLITE_DCHECK(node->user_data != nullptr);
 
-  Relu6OpData* data = static_cast<Relu6OpData*>(node->user_data);
+  ReluOpData* data = static_cast<ReluOpData*>(node->user_data);
 
   MicroContext* micro_context = GetMicroContext(context);
   TfLiteTensor* input =
       micro_context->AllocateTempInputTensor(node, kActivationsInputTensor);
   TF_LITE_ENSURE(context, input != nullptr);
+  TfLiteTensor* output =
+      micro_context->AllocateTempOutputTensor(node, kActivationsOutputTensor);
+  TF_LITE_ENSURE(context, output != nullptr);
 
+  const float act_max = 6.0f;
   if (input->type == kTfLiteInt8) {
-    data->zero = input->params.zero_point;
-    data->six = FloatToQuantizedType<int8_t>(6.0f, input->params.scale,
-                                             input->params.zero_point);
-    TF_LITE_ENSURE(context, data->six >= INT8_MIN && data->six <= INT8_MAX);
+    CalculateReluOpData<int8_t>(input, output, act_max, data);
   } else if (input->type == kTfLiteInt16) {
-    data->zero = input->params.zero_point;
-    data->six = FloatToQuantizedType<int16_t>(6.0f, input->params.scale,
-                                              input->params.zero_point);
-    TF_LITE_ENSURE(context, data->six >= INT16_MIN && data->six <= INT16_MAX);
+    CalculateReluOpData<int16_t>(input, output, act_max, data);
   }
 
   micro_context->DeallocateTempTfLiteTensor(input);
+  micro_context->DeallocateTempTfLiteTensor(output);
 
   return kTfLiteOk;
 }
