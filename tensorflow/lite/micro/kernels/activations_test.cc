@@ -370,13 +370,60 @@ TEST(ActivationsTest, SimpleRelu6TestInt16) {
                                   output_zero_point, output_data);
 }
 
+TEST(ActivationsTest, ReluTestInt8DifferentOutputScale) {
+  const int elements_count = 10;
+
+  int input_shape[] = {2, 2, 5};
+  // The largest output is 7.96875, so 8 saturates.
+  const float input_data[] = {0.5, 1, 4, 7.5, 8, -0.5, -1, -2, -4, -7};
+  int8_t input_quantized[elements_count];
+  int output_shape[] = {2, 2, 5};
+  const float golden[] = {0.5, 1, 4, 7.5, 7.96875, 0, 0, 0, 0, 0};
+  int8_t golden_quantized[elements_count];
+  int8_t output_data[elements_count];
+
+  const float input_scale = 0.0625f;
+  const int input_zero_point = -10;
+  const float output_scale = 0.03125f;
+  const int output_zero_point = -128;
+
+  tflite::testing::TestReluInt8(input_shape, input_data, input_quantized,
+                                input_scale, input_zero_point, golden,
+                                golden_quantized, output_shape, output_scale,
+                                output_zero_point, output_data);
+}
+
+TEST(ActivationsTest, ReluTestInt16DifferentOutputScale) {
+  const int elements_count = 10;
+
+  int input_shape[] = {2, 2, 5};
+  // The largest output is 8191.75, so 8192 saturates.
+  const float input_data[] = {1,  256,  4096,  8191,  8192,
+                              -1, -256, -4096, -8191, -8192};
+  int16_t input_quantized[elements_count];
+  int output_shape[] = {2, 2, 5};
+  const float golden[] = {1, 256, 4096, 8191, 8191.75, 0, 0, 0, 0, 0};
+  int16_t golden_quantized[elements_count];
+  int16_t output_data[elements_count];
+
+  const float input_scale = 0.5f;
+  const int input_zero_point = 0;
+  const float output_scale = 0.25f;
+  const int output_zero_point = 0;
+
+  tflite::testing::TestReluInt16(input_shape, input_data, input_quantized,
+                                 input_scale, input_zero_point, golden,
+                                 golden_quantized, output_shape, output_scale,
+                                 output_zero_point, output_data);
+}
+
 TEST(ActivationsTest, Relu6TestInt8DifferentOutputScale) {
   const int elements_count = 10;
 
-  int input_shape[] = {2, 1, 5};
+  int input_shape[] = {2, 2, 5};
   const float input_data[] = {1, 2, 4, 6, 8, -1, -2, -3, -4, -5};
   int8_t input_quantized[elements_count];
-  int output_shape[] = {2, 1, 5};
+  int output_shape[] = {2, 2, 5};
   const float golden[] = {1, 2, 4, 6, 6, 0, 0, 0, 0, 0};
   int8_t golden_quantized[elements_count];
   int8_t output_data[elements_count];
@@ -395,10 +442,10 @@ TEST(ActivationsTest, Relu6TestInt8DifferentOutputScale) {
 TEST(ActivationsTest, Relu6TestInt16DifferentOutputScale) {
   const int elements_count = 10;
 
-  int input_shape[] = {2, 1, 5};
+  int input_shape[] = {2, 2, 5};
   const float input_data[] = {1, 2, 4, 6, 8, -1, -2, -3, -4, -5};
   int16_t input_quantized[elements_count];
-  int output_shape[] = {2, 1, 5};
+  int output_shape[] = {2, 2, 5};
   const float golden[] = {1, 2, 4, 6, 6, 0, 0, 0, 0, 0};
   int16_t golden_quantized[elements_count];
   int16_t output_data[elements_count];
